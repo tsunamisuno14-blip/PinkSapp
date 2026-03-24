@@ -1,0 +1,223 @@
+import { useState, useRef } from "react";
+import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { motion } from "framer-motion";
+
+// NOTE: This is a FRONTEND SIMULATION of a chat/call app.
+// Real connections to other people's computers require a secure backend + user consent + WebRTC signaling server.
+
+const flowerImages = [
+  "https://images.unsplash.com/photo-1501004318641-b39e6451bec6",
+  "https://images.unsplash.com/photo-1468327768560-75b778cbb551",
+  "https://images.unsplash.com/photo-1502082553048-f009c37129b9",
+  "https://images.unsplash.com/photo-1469474968028-56623f02e42e",
+];
+
+export default function PinkChatApp() {
+  const [activeTab, setActiveTab] = useState("chats");
+
+  const [myId] = useState("user_" + Math.floor(Math.random() * 10000));
+  const [pairCode, setPairCode] = useState("");
+  const [connectedUser, setConnectedUser] = useState(null);
+
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState("");
+
+  const [contacts, setContacts] = useState([]);
+  const [newContact, setNewContact] = useState("");
+
+  const [groups, setGroups] = useState([]);
+  const [newGroup, setNewGroup] = useState("");
+
+  const [callState, setCallState] = useState(null); // idle | calling | in-call
+  const [callImage, setCallImage] = useState(null);
+
+  // --- SIMULATED PAIRING SYSTEM ---
+  const connectToUser = () => {
+    if (!pairCode.trim()) return;
+
+    // In real app: verify via backend + WebRTC signaling
+    const fakeUser = {
+      id: pairCode,
+      name: "User " + pairCode,
+    };
+
+    setConnectedUser(fakeUser);
+    setContacts([...contacts, fakeUser]);
+  };
+
+  // --- CHAT ---
+  const sendMessage = () => {
+    if (!input.trim()) return;
+
+    setMessages([
+      ...messages,
+      { id: Date.now(), text: input, sender: "me" },
+    ]);
+
+    setInput("");
+  };
+
+  // --- CALL SIMULATION ---
+  const startCall = (user) => {
+    setCallState("calling");
+    setCallImage(flowerImages[Math.floor(Math.random() * flowerImages.length)]);
+
+    setTimeout(() => setCallState("in-call"), 1500);
+
+    setTimeout(() => {
+      setCallState(null);
+      setCallImage(null);
+    }, 6000);
+  };
+
+  const addGroup = () => {
+    if (!newGroup.trim()) return;
+    setGroups([...groups, { id: Date.now(), name: newGroup }]);
+    setNewGroup("");
+  };
+
+  return (
+    <div className="h-screen flex flex-col bg-pink-50">
+
+      {/* HEADER */}
+      <div className="bg-pink-500 text-white p-4 text-center font-bold">
+        💗 Pink Connect
+      </div>
+
+      {/* CONNECT BAR */}
+      {!connectedUser && (
+        <div className="p-3 bg-white flex gap-2">
+          <Input
+            value={pairCode}
+            onChange={(e) => setPairCode(e.target.value)}
+            placeholder="Enter friend code to connect..."
+          />
+          <Button className="bg-pink-500" onClick={connectToUser}>
+            Connect
+          </Button>
+        </div>
+      )}
+
+      {/* CALL SCREEN */}
+      {callState && (
+        <div className="fixed inset-0 bg-black flex flex-col items-center justify-center text-white z-50">
+          <motion.div
+            initial={{ scale: 0.8, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            className="text-xl mb-4"
+          >
+            {callState === "calling" ? "Calling... 📞" : "In Call 💬"}
+          </motion.div>
+
+          {callImage && (
+            <img
+              src={callImage}
+              className="w-64 h-64 rounded-2xl object-cover shadow-lg"
+            />
+          )}
+
+          <Button
+            className="mt-6 bg-red-500"
+            onClick={() => {
+              setCallState(null);
+              setCallImage(null);
+            }}
+          >
+            End Call
+          </Button>
+        </div>
+      )}
+
+      {/* TABS */}
+      <div className="flex justify-around bg-white p-2 shadow">
+        {['chats', 'contacts', 'groups'].map((tab) => (
+          <button
+            key={tab}
+            onClick={() => setActiveTab(tab)}
+            className={`px-3 py-1 rounded-full ${activeTab === tab ? "bg-pink-500 text-white" : "bg-pink-100"}`}
+          >
+            {tab}
+          </button>
+        ))}
+      </div>
+
+      {/* CONTENT */}
+      <div className="flex-1 overflow-y-auto p-4">
+
+        {/* CHATS */}
+        {activeTab === "chats" && (
+          <div>
+            <div className="space-y-2">
+              {messages.map((m) => (
+                <div
+                  key={m.id}
+                  className={`flex ${m.sender === "me" ? "justify-end" : "justify-start"}`}
+                >
+                  <div className="bg-white px-3 py-2 rounded-xl shadow max-w-xs">
+                    {m.text}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex gap-2 mt-4">
+              <Input
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder="Type message..."
+                onKeyDown={(e) => e.key === "Enter" && sendMessage()}
+              />
+              <Button className="bg-pink-500" onClick={sendMessage}>
+                Send
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* CONTACTS */}
+        {activeTab === "contacts" && (
+          <div>
+            <div className="space-y-2">
+              {contacts.map((c) => (
+                <div key={c.id} className="bg-white p-3 rounded-xl flex justify-between">
+                  <span>{c.name}</span>
+                  <Button
+                    className="bg-green-500"
+                    onClick={() => startCall(c)}
+                  >
+                    Call 📞
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* GROUPS */}
+        {activeTab === "groups" && (
+          <div>
+            <div className="flex gap-2 mb-3">
+              <Input
+                value={newGroup}
+                onChange={(e) => setNewGroup(e.target.value)}
+                placeholder="Create group..."
+              />
+              <Button className="bg-pink-500" onClick={addGroup}>
+                Create
+              </Button>
+            </div>
+
+            {groups.map((g) => (
+              <div key={g.id} className="bg-white p-3 rounded-xl mb-2">
+                {g.name}
+              </div>
+            ))}
+          </div>
+        )}
+
+      </div>
+    </div>
+  );
+}
