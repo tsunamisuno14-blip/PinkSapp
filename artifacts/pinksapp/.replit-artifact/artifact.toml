@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "Pink Chat"
+version = "1.0.0"
+id = "artifacts/pinksapp"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 25708
+
+[services.development]
+run = "pnpm --filter @workspace/pinksapp run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/pinksapp", "run", "build" ]
+publicDir = "artifacts/pinksapp/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "25708"
+BASE_PATH = "/"
