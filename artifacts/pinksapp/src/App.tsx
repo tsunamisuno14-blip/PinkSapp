@@ -4,7 +4,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { motion, AnimatePresence } from "framer-motion";
 
+// NOTE: This is a FRONTEND SIMULATION of a chat/call app.
+// Real connections to other people's computers require a secure backend + user consent + WebRTC signaling server.
+
 type Tab = "chats" | "contacts" | "groups" | "profile";
+type CallState = "calling" | "in-call" | null;
 
 interface Message {
   id: number;
@@ -34,6 +38,18 @@ interface Profile {
   picture: string | null;
 }
 
+interface ConnectedUser {
+  id: string;
+  name: string;
+}
+
+const flowerImages = [
+  "https://images.unsplash.com/photo-1501004318641-b39e6451bec6?w=600&q=80",
+  "https://images.unsplash.com/photo-1468327768560-75b778cbb551?w=600&q=80",
+  "https://images.unsplash.com/photo-1502082553048-f009c37129b9?w=600&q=80",
+  "https://images.unsplash.com/photo-1469474968028-56623f02e42e?w=600&q=80",
+];
+
 const defaultContacts: Contact[] = [
   { id: 1, name: "Ava", avatar: "💗", status: "Online" },
   { id: 2, name: "Jay", avatar: "😎", status: "Away" },
@@ -58,19 +74,22 @@ export default function PinkChatApp() {
   const [input, setInput] = useState("");
   const [newContact, setNewContact] = useState("");
   const [newGroup, setNewGroup] = useState("");
-  const [callStatus, setCallStatus] = useState<string | null>(null);
-  const [profile, setProfile] = useState<Profile>({
-    name: "",
-    bio: "",
-    username: "",
-    picture: null,
-  });
-  const [profileDraft, setProfileDraft] = useState<Profile>({
-    name: "",
-    bio: "",
-    username: "",
-    picture: null,
-  });
+
+  // Friend code pairing
+  const [myId] = useState("user_" + Math.floor(Math.random() * 10000));
+  const [pairCode, setPairCode] = useState("");
+  const [connectedUser, setConnectedUser] = useState<ConnectedUser | null>(null);
+  const [showMyCode, setShowMyCode] = useState(false);
+  const [codeCopied, setCodeCopied] = useState(false);
+
+  // Call state
+  const [callState, setCallState] = useState<CallState>(null);
+  const [callImage, setCallImage] = useState<string | null>(null);
+  const [callingName, setCallingName] = useState("");
+
+  // Profile
+  const [profile, setProfile] = useState<Profile>({ name: "", bio: "", username: "", picture: null });
+  const [profileDraft, setProfileDraft] = useState<Profile>({ name: "", bio: "", username: "", picture: null });
   const [saved, setSaved] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
@@ -81,7 +100,6 @@ export default function PinkChatApp() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  // Sync draft when switching to profile tab
   useEffect(() => {
     if (activeTab === "profile") {
       setProfileDraft(profile);
@@ -89,12 +107,32 @@ export default function PinkChatApp() {
     }
   }, [activeTab]);
 
-  const sendMessage = () => {
-    if (!input.trim()) return;
+  // --- PAIRING ---
+  const connectToUser = () => {
+    if (!pairCode.trim()) return;
+    const fakeUser: ConnectedUser = { id: pairCode, name: "Friend " + pairCode };
+    setConnectedUser(fakeUser);
+    setContacts((prev) => {
+      if (prev.find((c) => c.name === fakeUser.name)) return prev;
+      return [...prev, { id: Date.now(), name: fakeUser.name, avatar: "🤝", status: "Online" }];
+    });
     setMessages((prev) => [
       ...prev,
-      { id: Date.now(), text: input, sender: "me" },
+      { id: Date.now(), text: `Connected with Friend ${pairCode}! Say hi 👋`, sender: "system" },
     ]);
+    setPairCode("");
+  };
+
+  const copyMyCode = () => {
+    navigator.clipboard.writeText(myId).catch(() => {});
+    setCodeCopied(true);
+    setTimeout(() => setCodeCopied(false), 2000);
+  };
+
+  // --- CHAT ---
+  const sendMessage = () => {
+    if (!input.trim()) return;
+    setMessages((prev) => [...prev, { id: Date.now(), text: input, sender: "me" }]);
     setInput("");
 
     setTimeout(() => {
@@ -113,49 +151,41 @@ export default function PinkChatApp() {
     }, 1200);
   };
 
+  // --- CALL ---
+  const startCall = (name: string) => {
+    setCallingName(name);
+    setCallState("calling");
+    setCallImage(flowerImages[Math.floor(Math.random() * flowerImages.length)]);
+    setTimeout(() => setCallState("in-call"), 1500);
+    setTimeout(() => endCall(), 8000);
+  };
+
+  const endCall = () => {
+    setCallState(null);
+    setCallImage(null);
+    setCallingName("");
+  };
+
+  // --- CONTACTS ---
   const addContact = () => {
     if (!newContact.trim()) return;
-    setContacts((prev) => [
-      ...prev,
-      { id: Date.now(), name: newContact, avatar: "✨", status: "Online" },
-    ]);
+    setContacts((prev) => [...prev, { id: Date.now(), name: newContact, avatar: "✨", status: "Online" }]);
     setNewContact("");
   };
 
+  // --- GROUPS ---
   const addGroup = () => {
     if (!newGroup.trim()) return;
-    setGroups((prev) => [
-      ...prev,
-      { id: Date.now(), name: newGroup, members: [] },
-    ]);
+    setGroups((prev) => [...prev, { id: Date.now(), name: newGroup, members: [] }]);
     setNewGroup("");
   };
 
-  const startCall = (name: string) => {
-    setCallStatus(`Calling ${name}... 📞`);
-    setTimeout(() => setCallStatus(`In call with ${name} 💬`), 1500);
-    setTimeout(() => setCallStatus(null), 5000);
-  };
-
+  // --- PROFILE PHOTO ---
   const handleImageFile = (file: File) => {
     if (!file.type.startsWith("image/")) return;
     const reader = new FileReader();
-    reader.onload = (e) => {
-      setProfileDraft((prev) => ({ ...prev, picture: e.target?.result as string }));
-    };
+    reader.onload = (e) => setProfileDraft((p) => ({ ...p, picture: e.target?.result as string }));
     reader.readAsDataURL(file);
-  };
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) handleImageFile(file);
-  };
-
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setDragOver(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) handleImageFile(file);
   };
 
   const saveProfile = () => {
@@ -173,28 +203,167 @@ export default function PinkChatApp() {
 
   return (
     <div className="h-screen flex flex-col bg-pink-50 max-w-md mx-auto relative shadow-2xl overflow-hidden">
-      {/* Header */}
-      <div className="bg-gradient-to-r from-pink-500 to-rose-400 text-white px-5 py-4 flex items-center gap-3 shadow-md">
-        {profile.picture ? (
-          <img
-            src={profile.picture}
-            alt="profile"
-            className="w-10 h-10 rounded-full object-cover border-2 border-white/60 shadow"
-          />
-        ) : (
-          <div className="text-3xl">💗</div>
+
+      {/* FULL-SCREEN CALL OVERLAY */}
+      <AnimatePresence>
+        {callState && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-black flex flex-col items-center justify-center gap-6 text-white"
+          >
+            {/* Caller name */}
+            <motion.div
+              initial={{ y: -20, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              className="text-center"
+            >
+              <p className="text-pink-300 text-sm mb-1 tracking-widest uppercase">
+                {callState === "calling" ? "Calling..." : "In Call"}
+              </p>
+              <p className="text-3xl font-bold">{callingName}</p>
+            </motion.div>
+
+            {/* Flower image */}
+            {callImage && (
+              <motion.img
+                src={callImage}
+                alt="call background"
+                initial={{ scale: 0.85, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={{ duration: 0.4 }}
+                className="w-56 h-56 rounded-full object-cover border-4 border-pink-400 shadow-2xl"
+              />
+            )}
+
+            {/* Pulsing ring when calling */}
+            {callState === "calling" && (
+              <motion.div
+                animate={{ scale: [1, 1.15, 1], opacity: [0.6, 0.2, 0.6] }}
+                transition={{ repeat: Infinity, duration: 1.5 }}
+                className="absolute w-64 h-64 rounded-full border-4 border-pink-400"
+              />
+            )}
+
+            {/* Status */}
+            <p className="text-pink-200 text-sm">
+              {callState === "calling" ? "📞 Ringing..." : "💬 Connected"}
+            </p>
+
+            {/* End Call */}
+            <Button
+              onClick={endCall}
+              className="bg-red-500 hover:bg-red-600 text-white rounded-full px-8 py-3 text-base font-semibold shadow-lg mt-2"
+            >
+              End Call 📵
+            </Button>
+          </motion.div>
         )}
-        <div>
-          <h1 className="text-xl font-bold tracking-tight">
-            {profile.name ? profile.name : "Pink Chat"}
-          </h1>
-          <p className="text-pink-100 text-xs">
-            {profile.bio ? profile.bio : "Stay connected with love 💕"}
-          </p>
+      </AnimatePresence>
+
+      {/* HEADER */}
+      <div className="bg-gradient-to-r from-pink-500 to-rose-400 text-white px-5 py-4 flex items-center justify-between shadow-md">
+        <div className="flex items-center gap-3">
+          {profile.picture ? (
+            <img src={profile.picture} alt="profile" className="w-10 h-10 rounded-full object-cover border-2 border-white/60 shadow" />
+          ) : (
+            <div className="text-3xl">💗</div>
+          )}
+          <div>
+            <h1 className="text-xl font-bold tracking-tight">
+              {profile.name || "Pink Chat"}
+            </h1>
+            <p className="text-pink-100 text-xs">
+              {profile.bio || "Stay connected with love 💕"}
+            </p>
+          </div>
         </div>
+        {/* My code badge */}
+        <button
+          onClick={() => setShowMyCode((v) => !v)}
+          className="text-xs bg-white/20 hover:bg-white/30 text-white px-3 py-1.5 rounded-full font-mono transition-all"
+          title="Your friend code"
+        >
+          🔑 My Code
+        </button>
       </div>
 
-      {/* Tabs */}
+      {/* MY CODE DROPDOWN */}
+      <AnimatePresence>
+        {showMyCode && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            className="bg-pink-100 border-b border-pink-200 overflow-hidden"
+          >
+            <div className="px-4 py-3 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs text-pink-500 font-semibold mb-0.5">Your Friend Code</p>
+                <p className="font-mono text-sm text-gray-700 font-bold">{myId}</p>
+              </div>
+              <Button
+                size="sm"
+                onClick={copyMyCode}
+                className="bg-pink-500 hover:bg-pink-600 text-white rounded-full text-xs px-4"
+              >
+                {codeCopied ? "✅ Copied!" : "Copy"}
+              </Button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* CONNECT BAR */}
+      <AnimatePresence>
+        {!connectedUser && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="bg-white px-4 py-3 border-b border-pink-100 flex gap-2"
+          >
+            <Input
+              value={pairCode}
+              onChange={(e) => setPairCode(e.target.value)}
+              placeholder="Enter friend code to connect..."
+              onKeyDown={(e) => e.key === "Enter" && connectToUser()}
+              className="rounded-full border-pink-200 focus-visible:ring-pink-300 bg-pink-50 text-sm"
+            />
+            <Button
+              onClick={connectToUser}
+              className="bg-gradient-to-r from-pink-500 to-rose-500 text-white rounded-full px-5 shadow-sm text-sm shrink-0"
+            >
+              Connect
+            </Button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* CONNECTED BANNER */}
+      <AnimatePresence>
+        {connectedUser && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            className="bg-emerald-50 border-b border-emerald-100 px-4 py-2 flex items-center justify-between"
+          >
+            <p className="text-xs text-emerald-600 font-medium">
+              🟢 Connected with <span className="font-bold">{connectedUser.name}</span>
+            </p>
+            <button
+              onClick={() => setConnectedUser(null)}
+              className="text-xs text-gray-400 hover:text-red-400 transition-colors"
+            >
+              Disconnect
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* TABS */}
       <div className="flex bg-white border-b border-pink-100 shadow-sm">
         {tabs.map((tab) => (
           <button
@@ -212,21 +381,7 @@ export default function PinkChatApp() {
         ))}
       </div>
 
-      {/* Call Status Banner */}
-      <AnimatePresence>
-        {callStatus && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            className="bg-emerald-600 text-white text-center py-2 text-sm font-medium"
-          >
-            {callStatus}
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Content */}
+      {/* CONTENT */}
       <div className="flex-1 overflow-y-auto">
         <AnimatePresence mode="wait">
 
@@ -251,9 +406,7 @@ export default function PinkChatApp() {
                     }`}
                   >
                     {msg.sender === "system" && (
-                      <div className="w-full text-center text-xs text-gray-400 py-1">
-                        {msg.text}
-                      </div>
+                      <div className="w-full text-center text-xs text-gray-400 py-1">{msg.text}</div>
                     )}
                     {msg.sender === "other" && (
                       <>
@@ -261,9 +414,7 @@ export default function PinkChatApp() {
                           {msg.avatar}
                         </div>
                         <div className="max-w-[70%]">
-                          {msg.name && (
-                            <p className="text-xs text-pink-400 mb-1 ml-1 font-medium">{msg.name}</p>
-                          )}
+                          {msg.name && <p className="text-xs text-pink-400 mb-1 ml-1 font-medium">{msg.name}</p>}
                           <div className="bg-white text-gray-800 px-4 py-2.5 rounded-2xl rounded-bl-sm shadow-sm border border-pink-100 text-sm">
                             {msg.text}
                           </div>
@@ -276,15 +427,9 @@ export default function PinkChatApp() {
                           {msg.text}
                         </div>
                         {profile.picture ? (
-                          <img
-                            src={profile.picture}
-                            alt="me"
-                            className="w-8 h-8 rounded-full object-cover border-2 border-pink-200 shrink-0"
-                          />
+                          <img src={profile.picture} alt="me" className="w-8 h-8 rounded-full object-cover border-2 border-pink-200 shrink-0" />
                         ) : (
-                          <div className="w-8 h-8 rounded-full bg-pink-200 flex items-center justify-center text-sm shrink-0">
-                            🙋
-                          </div>
+                          <div className="w-8 h-8 rounded-full bg-pink-200 flex items-center justify-center text-sm shrink-0">🙋</div>
                         )}
                       </div>
                     )}
@@ -424,9 +569,7 @@ export default function PinkChatApp() {
                           </div>
                         </div>
                         <div className="bg-pink-50 rounded-xl px-3 py-2 text-xs text-gray-500">
-                          {g.members.length > 0
-                            ? g.members.join(" · ")
-                            : "No members yet — invite your friends! 💕"}
+                          {g.members.length > 0 ? g.members.join(" · ") : "No members yet — invite your friends! 💕"}
                         </div>
                       </CardContent>
                     </Card>
@@ -454,7 +597,12 @@ export default function PinkChatApp() {
                   onClick={() => fileInputRef.current?.click()}
                   onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
                   onDragLeave={() => setDragOver(false)}
-                  onDrop={handleDrop}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOver(false);
+                    const file = e.dataTransfer.files?.[0];
+                    if (file) handleImageFile(file);
+                  }}
                 >
                   {profileDraft.picture ? (
                     <>
@@ -477,137 +625,69 @@ export default function PinkChatApp() {
                   )}
                 </div>
 
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={handleFileChange}
-                />
+                <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleImageFile(f); }} />
 
                 <div className="flex gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="rounded-full border-pink-200 text-pink-600 hover:bg-pink-50 text-xs px-4"
-                  >
+                  <Button variant="outline" size="sm" onClick={() => fileInputRef.current?.click()} className="rounded-full border-pink-200 text-pink-600 hover:bg-pink-50 text-xs px-4">
                     📁 Choose photo
                   </Button>
                   {profileDraft.picture && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setProfileDraft((p) => ({ ...p, picture: null }))}
-                      className="rounded-full border-rose-200 text-rose-400 hover:bg-rose-50 text-xs px-4"
-                    >
+                    <Button variant="outline" size="sm" onClick={() => setProfileDraft((p) => ({ ...p, picture: null }))} className="rounded-full border-rose-200 text-rose-400 hover:bg-rose-50 text-xs px-4">
                       Remove
                     </Button>
                   )}
                 </div>
-
                 <p className="text-xs text-gray-400">Tap the circle or drag & drop an image</p>
               </div>
 
-              {/* Form Fields */}
+              {/* Form */}
               <Card className="border-pink-100 shadow-sm">
                 <CardContent className="p-4 space-y-4">
                   <div>
-                    <label className="block text-xs font-semibold text-pink-500 mb-1.5 uppercase tracking-wide">
-                      Display Name
-                    </label>
-                    <Input
-                      value={profileDraft.name}
-                      onChange={(e) => setProfileDraft((p) => ({ ...p, name: e.target.value }))}
-                      placeholder="Your name..."
-                      className="border-pink-200 focus-visible:ring-pink-300 bg-pink-50/50"
-                    />
+                    <label className="block text-xs font-semibold text-pink-500 mb-1.5 uppercase tracking-wide">Display Name</label>
+                    <Input value={profileDraft.name} onChange={(e) => setProfileDraft((p) => ({ ...p, name: e.target.value }))} placeholder="Your name..." className="border-pink-200 focus-visible:ring-pink-300 bg-pink-50/50" />
                   </div>
-
                   <div>
-                    <label className="block text-xs font-semibold text-pink-500 mb-1.5 uppercase tracking-wide">
-                      Username
-                    </label>
+                    <label className="block text-xs font-semibold text-pink-500 mb-1.5 uppercase tracking-wide">Username</label>
                     <div className="relative">
                       <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm">@</span>
-                      <Input
-                        value={profileDraft.username}
-                        onChange={(e) => setProfileDraft((p) => ({ ...p, username: e.target.value.replace(/\s/g, "") }))}
-                        placeholder="username"
-                        className="border-pink-200 focus-visible:ring-pink-300 bg-pink-50/50 pl-7"
-                      />
+                      <Input value={profileDraft.username} onChange={(e) => setProfileDraft((p) => ({ ...p, username: e.target.value.replace(/\s/g, "") }))} placeholder="username" className="border-pink-200 focus-visible:ring-pink-300 bg-pink-50/50 pl-7" />
                     </div>
                   </div>
-
                   <div>
-                    <label className="block text-xs font-semibold text-pink-500 mb-1.5 uppercase tracking-wide">
-                      Bio
-                    </label>
-                    <textarea
-                      value={profileDraft.bio}
-                      onChange={(e) => setProfileDraft((p) => ({ ...p, bio: e.target.value }))}
-                      placeholder="Tell your friends about yourself... 💕"
-                      rows={3}
-                      maxLength={120}
-                      className="w-full rounded-md border border-pink-200 bg-pink-50/50 px-3 py-2 text-sm placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-pink-300 resize-none"
-                    />
+                    <label className="block text-xs font-semibold text-pink-500 mb-1.5 uppercase tracking-wide">Bio</label>
+                    <textarea value={profileDraft.bio} onChange={(e) => setProfileDraft((p) => ({ ...p, bio: e.target.value }))} placeholder="Tell your friends about yourself... 💕" rows={3} maxLength={120} className="w-full rounded-md border border-pink-200 bg-pink-50/50 px-3 py-2 text-sm placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-pink-300 resize-none" />
                     <p className="text-right text-xs text-gray-400 mt-1">{profileDraft.bio.length}/120</p>
                   </div>
                 </CardContent>
               </Card>
 
-              {/* Save Button */}
-              <Button
-                onClick={saveProfile}
-                className="w-full bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white rounded-full py-3 shadow-md font-semibold text-base"
-              >
+              {/* Save */}
+              <Button onClick={saveProfile} className="w-full bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white rounded-full py-3 shadow-md font-semibold text-base">
                 <AnimatePresence mode="wait">
                   {saved ? (
-                    <motion.span
-                      key="saved"
-                      initial={{ opacity: 0, scale: 0.8 }}
-                      animate={{ opacity: 1, scale: 1 }}
-                      exit={{ opacity: 0 }}
-                    >
-                      ✅ Saved!
-                    </motion.span>
+                    <motion.span key="saved" initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}>✅ Saved!</motion.span>
                   ) : (
-                    <motion.span
-                      key="save"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                    >
-                      Save Profile 💗
-                    </motion.span>
+                    <motion.span key="save" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>Save Profile 💗</motion.span>
                   )}
                 </AnimatePresence>
               </Button>
 
-              {/* Preview Card */}
+              {/* Saved preview */}
               {(profile.name || profile.picture) && (
                 <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
                   <p className="text-xs text-gray-400 text-center mb-2">Your current profile</p>
                   <Card className="border-pink-100 shadow-sm bg-gradient-to-br from-pink-50 to-rose-50">
                     <CardContent className="p-4 flex items-center gap-4">
                       {profile.picture ? (
-                        <img
-                          src={profile.picture}
-                          alt="profile"
-                          className="w-14 h-14 rounded-full object-cover border-2 border-pink-200 shadow"
-                        />
+                        <img src={profile.picture} alt="profile" className="w-14 h-14 rounded-full object-cover border-2 border-pink-200 shadow" />
                       ) : (
-                        <div className="w-14 h-14 rounded-full bg-pink-200 flex items-center justify-center text-2xl shadow">
-                          🌸
-                        </div>
+                        <div className="w-14 h-14 rounded-full bg-pink-200 flex items-center justify-center text-2xl shadow">🌸</div>
                       )}
                       <div className="min-w-0">
                         <p className="font-bold text-gray-800 truncate">{profile.name || "No name set"}</p>
-                        {profile.username && (
-                          <p className="text-xs text-pink-400">@{profile.username}</p>
-                        )}
-                        {profile.bio && (
-                          <p className="text-xs text-gray-500 mt-0.5 line-clamp-2">{profile.bio}</p>
-                        )}
+                        {profile.username && <p className="text-xs text-pink-400">@{profile.username}</p>}
+                        {profile.bio && <p className="text-xs text-gray-500 mt-0.5 line-clamp-2">{profile.bio}</p>}
                       </div>
                     </CardContent>
                   </Card>
