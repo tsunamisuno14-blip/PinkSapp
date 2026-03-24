@@ -9,45 +9,31 @@ interface Client {
   name: string;
 }
 
-interface StoredMessage {
-  id: string;
-  fromId: string;
-  fromName: string;
-  text: string;
-  timestamp: number;
-}
-
 interface StoredStatus {
-  id: string;
-  fromId: string;
-  fromName: string;
-  mediaUrl: string;
-  mediaType: "image" | "video";
-  caption: string;
-  timestamp: number;
+  id: string; fromId: string; fromName: string;
+  mediaUrl: string; mediaType: "image" | "video";
+  caption: string; timestamp: number;
 }
 
 const clients = new Map<string, Client>();
-const chatHistory: StoredMessage[] = [];
+const globalChat: object[] = [];
 const statusHistory: StoredStatus[] = [];
-const MAX_CHAT = 200;
+const MAX_GLOBAL = 200;
 const MAX_STATUS = 50;
 
-function broadcast(data: object, excludeId?: string) {
-  const msg = JSON.stringify(data);
-  clients.forEach((client) => {
-    if (client.userId !== excludeId && client.ws.readyState === WebSocket.OPEN) {
-      client.ws.send(msg);
-    }
-  });
+function send(ws: WebSocket, data: object) {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data));
 }
 
-function broadcastAll(data: object) {
+function sendTo(userId: string, data: object) {
+  const c = clients.get(userId);
+  if (c) send(c.ws, data);
+}
+
+function broadcastAll(data: object, excludeId?: string) {
   const msg = JSON.stringify(data);
-  clients.forEach((client) => {
-    if (client.ws.readyState === WebSocket.OPEN) {
-      client.ws.send(msg);
-    }
+  clients.forEach((c) => {
+    if (c.userId !== excludeId && c.ws.readyState === WebSocket.OPEN) c.ws.send(msg);
   });
 }
 
@@ -62,116 +48,104 @@ export function setupWebSocket(server: Server) {
     let userId: string | null = null;
 
     ws.on("message", (raw) => {
-      // Limit message size to 5MB (for images)
-      if (raw.toString().length > 5_000_000) return;
-
+      if (raw.toString().length > 6_000_000) return;
       let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(raw.toString());
-      } catch {
-        return;
-      }
-
+      try { msg = JSON.parse(raw.toString()); } catch { return; }
       const type = msg.type as string;
 
-      // ── REGISTER ───────────────────────────────────────────────────
+      // ── REGISTER ─────────────────────────────────────────────────
       if (type === "register") {
         userId = msg.userId as string;
         const name = (msg.name as string) || userId;
-
         clients.set(userId, { ws, userId, name });
-        logger.info({ userId, name }, "Client registered");
-
-        // Send history + online list to newcomer
-        ws.send(JSON.stringify({
-          type: "welcome",
-          chatHistory,
-          statusHistory,
-          onlineUsers: onlineList(),
-        }));
-
-        // Tell everyone else someone joined
-        broadcast({ type: "user-joined", userId, name, onlineUsers: onlineList() }, userId);
+        logger.info({ userId, name }, "registered");
+        send(ws, { type: "welcome", globalChat, statusHistory, onlineUsers: onlineList() });
+        broadcastAll({ type: "online-users", onlineUsers: onlineList() }, userId);
         return;
       }
-
       if (!userId) return;
 
-      // ── UPDATE NAME ────────────────────────────────────────────────
+      // ── UPDATE NAME ───────────────────────────────────────────────
       if (type === "update-name") {
-        const client = clients.get(userId);
-        if (client) {
-          client.name = (msg.name as string) || userId;
-          broadcastAll({ type: "online-users", onlineUsers: onlineList() });
-        }
+        const c = clients.get(userId);
+        if (c) { c.name = (msg.name as string) || userId; }
+        broadcastAll({ type: "online-users", onlineUsers: onlineList() });
         return;
       }
 
-      // ── GLOBAL CHAT MESSAGE ────────────────────────────────────────
+      // ── GLOBAL CHAT ───────────────────────────────────────────────
       if (type === "chat") {
-        const client = clients.get(userId);
-        const stored: StoredMessage = {
-          id: msg.id as string,
-          fromId: userId,
-          fromName: client?.name || userId,
-          text: msg.text as string,
-          timestamp: Date.now(),
+        const c = clients.get(userId);
+        const stored = { type: "chat", id: msg.id, fromId: userId, fromName: c?.name || userId, text: msg.text, timestamp: Date.now() };
+        globalChat.push(stored);
+        if (globalChat.length > MAX_GLOBAL) globalChat.shift();
+        broadcastAll(stored);
+        return;
+      }
+
+      // ── DIRECT MESSAGE ────────────────────────────────────────────
+      if (type === "dm") {
+        const to = msg.to as string;
+        const c = clients.get(userId);
+        const payload = { type: "dm", id: msg.id, from: userId, fromName: c?.name || userId, to, text: msg.text, timestamp: Date.now() };
+        sendTo(to, payload);
+        return;
+      }
+
+      // ── GROUP MESSAGE ─────────────────────────────────────────────
+      if (type === "group-message") {
+        const memberIds = (msg.memberIds as string[]) || [];
+        const c = clients.get(userId);
+        const payload = {
+          type: "group-message", id: msg.id, from: userId, fromName: c?.name || userId,
+          groupId: msg.groupId, groupName: msg.groupName, text: msg.text, timestamp: Date.now(),
         };
-        chatHistory.push(stored);
-        if (chatHistory.length > MAX_CHAT) chatHistory.shift();
-
-        broadcastAll({ type: "chat", ...stored });
+        memberIds.forEach((mid) => { if (mid !== userId) sendTo(mid, payload); });
         return;
       }
 
-      // ── CALL ANNOUNCE (broadcast to all) ──────────────────────────
-      if (type === "call-announce") {
-        const client = clients.get(userId);
-        broadcast({
-          type: "call-announce",
-          fromId: userId,
-          fromName: client?.name || userId,
-        }, userId);
+      // ── CALL A SPECIFIC CONTACT ───────────────────────────────────
+      if (type === "call-contact") {
+        const to = msg.to as string;
+        const c = clients.get(userId);
+        sendTo(to, { type: "call-announce", fromId: userId, fromName: c?.name || userId });
         return;
       }
 
-      // ── CALL END (broadcast to all) ────────────────────────────────
+      // ── CALL ACCEPTED (notify caller so they can start WebRTC) ────
+      if (type === "call-accepted") {
+        const to = msg.to as string;
+        const c = clients.get(userId);
+        sendTo(to, { type: "call-accepted", fromId: userId, fromName: c?.name || userId });
+        return;
+      }
+
+      // ── CALL END ──────────────────────────────────────────────────
       if (type === "call-end") {
-        broadcastAll({ type: "call-end", fromId: userId });
+        const to = msg.to as string | undefined;
+        if (to) sendTo(to, { type: "call-end", fromId: userId });
+        else broadcastAll({ type: "call-end", fromId: userId });
         return;
       }
 
-      // ── WEBRTC SIGNAL (direct to one peer) ────────────────────────
+      // ── WEBRTC SIGNAL ─────────────────────────────────────────────
       if (type === "signal") {
         const to = msg.to as string;
-        const target = clients.get(to);
-        if (target && target.ws.readyState === WebSocket.OPEN) {
-          const client = clients.get(userId);
-          target.ws.send(JSON.stringify({
-            type: "signal",
-            from: userId,
-            fromName: client?.name || userId,
-            signal: msg.signal,
-          }));
-        }
+        const c = clients.get(userId);
+        sendTo(to, { type: "signal", from: userId, fromName: c?.name || userId, signal: msg.signal });
         return;
       }
 
-      // ── STATUS POST (broadcast + store) ───────────────────────────
+      // ── STATUS POST ───────────────────────────────────────────────
       if (type === "status") {
-        const client = clients.get(userId);
+        const c = clients.get(userId);
         const stored: StoredStatus = {
-          id: msg.id as string,
-          fromId: userId,
-          fromName: client?.name || userId,
-          mediaUrl: (msg.mediaUrl as string) || "",
-          mediaType: (msg.mediaType as "image" | "video") || "image",
-          caption: (msg.caption as string) || "",
-          timestamp: Date.now(),
+          id: msg.id as string, fromId: userId, fromName: c?.name || userId,
+          mediaUrl: (msg.mediaUrl as string) || "", mediaType: (msg.mediaType as "image" | "video") || "image",
+          caption: (msg.caption as string) || "", timestamp: Date.now(),
         };
         statusHistory.push(stored);
         if (statusHistory.length > MAX_STATUS) statusHistory.shift();
-
         broadcastAll({ type: "status", ...stored });
         return;
       }
@@ -180,14 +154,12 @@ export function setupWebSocket(server: Server) {
     ws.on("close", () => {
       if (userId) {
         clients.delete(userId);
-        logger.info({ userId }, "Client disconnected");
-        broadcastAll({ type: "user-left", userId, onlineUsers: onlineList() });
+        broadcastAll({ type: "online-users", onlineUsers: onlineList() });
+        logger.info({ userId }, "disconnected");
       }
     });
 
-    ws.on("error", (err) => {
-      logger.error({ err, userId }, "WebSocket error");
-    });
+    ws.on("error", (err) => logger.error({ err, userId }, "ws error"));
   });
 
   logger.info("WebSocket server ready at /api/ws");

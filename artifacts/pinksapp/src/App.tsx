@@ -1,86 +1,94 @@
 import { useState, useRef, useEffect, useCallback } from "react";
-import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { motion, AnimatePresence } from "framer-motion";
 
-type Tab = "chat" | "status" | "online" | "settings" | "profile";
+// ── Types ────────────────────────────────────────────────────────────
+type Tab = "chats" | "contacts" | "groups" | "settings" | "profile";
 type CallState = "calling" | "incoming" | "in-call" | null;
 
 interface ChatMsg { id: string; fromId: string; fromName: string; text: string; timestamp: number; }
-interface StatusPost { id: string; fromId: string; fromName: string; mediaUrl: string; mediaType: "image" | "video"; caption: string; timestamp: number; }
+interface Contact { userId: string; name: string; addedAt: number; }
+interface Group { id: string; name: string; members: string[]; createdAt: number; }
 interface OnlineUser { userId: string; name: string; }
 interface Profile { name: string; bio: string; picture: string | null; }
-interface AppSettings { bgValue: string; ringtone: string | null; ringtoneName: string; notificationsOn: boolean; }
+interface AppSettings { bgValue: string; ringtone: string | null; ringtoneName: string; }
+interface StatusPost { id: string; fromId: string; fromName: string; mediaUrl: string; mediaType: "image"|"video"; caption: string; timestamp: number; }
 
+// ── Constants ─────────────────────────────────────────────────────────
 const BG_PRESETS = [
-  { label: "Pink", value: "linear-gradient(135deg,#fff0f6 0%,#fce7f3 100%)" },
-  { label: "Rose", value: "linear-gradient(135deg,#fff1f2 0%,#ffe4e6 100%)" },
+  { label: "Pink",     value: "linear-gradient(135deg,#fff0f6 0%,#fce7f3 100%)" },
+  { label: "Rose",     value: "linear-gradient(135deg,#fff1f2 0%,#ffe4e6 100%)" },
   { label: "Lavender", value: "linear-gradient(135deg,#f5f3ff 0%,#ede9fe 100%)" },
-  { label: "Mint", value: "linear-gradient(135deg,#f0fdf4 0%,#dcfce7 100%)" },
-  { label: "Sky", value: "linear-gradient(135deg,#f0f9ff 0%,#e0f2fe 100%)" },
-  { label: "Cream", value: "linear-gradient(135deg,#fffbeb 0%,#fef3c7 100%)" },
-  { label: "Dark", value: "linear-gradient(135deg,#1e1b2e 0%,#2d1b4e 100%)" },
-  { label: "Black", value: "#0a0a0a" },
+  { label: "Mint",     value: "linear-gradient(135deg,#f0fdf4 0%,#dcfce7 100%)" },
+  { label: "Sky",      value: "linear-gradient(135deg,#f0f9ff 0%,#e0f2fe 100%)" },
+  { label: "Cream",    value: "linear-gradient(135deg,#fffbeb 0%,#fef3c7 100%)" },
+  { label: "Dark",     value: "linear-gradient(135deg,#1e1b2e 0%,#2d1b4e 100%)" },
+  { label: "Black",    value: "#0a0a0a" },
 ];
-
 const ICE = [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.google.com:19302" }];
 
+// ── Helpers ───────────────────────────────────────────────────────────
+function loadLS<T>(key: string, def: T): T {
+  try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : def; } catch { return def; }
+}
 async function compressImage(dataUrl: string): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      const maxW = 900;
-      const scale = Math.min(1, maxW / img.width);
+      const max = 900; const s = Math.min(1, max / img.width);
       const c = document.createElement("canvas");
-      c.width = img.width * scale; c.height = img.height * scale;
+      c.width = img.width * s; c.height = img.height * s;
       c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
       resolve(c.toDataURL("image/jpeg", 0.78));
-    };
-    img.src = dataUrl;
+    }; img.src = dataUrl;
   });
 }
-
-function requestNotifPermission() {
-  if ("Notification" in window && Notification.permission === "default") {
-    Notification.requestPermission();
-  }
-}
-
 function showNotif(title: string, body: string) {
-  if ("Notification" in window && Notification.permission === "granted" && document.hidden) {
-    new Notification(title, { body, icon: "https://em-content.zobj.net/source/google/350/sparkling-heart_1f496.png" });
-  }
+  if ("Notification" in window && Notification.permission === "granted" && document.hidden)
+    new Notification(title, { body });
 }
 
-export default function PinkChatApp() {
-  const [activeTab, setActiveTab] = useState<Tab>("chat");
-  const [chat, setChat] = useState<ChatMsg[]>([]);
-  const [input, setInput] = useState("");
+// ── App ───────────────────────────────────────────────────────────────
+export default function App() {
+  const [myId] = useState(() => loadLS("pink-myId", "user_" + Math.random().toString(36).slice(2, 8)));
+  const [profile, setProfile] = useState<Profile>(() => loadLS("pink-profile", { name: "", bio: "", picture: null }));
+  const [profileDraft, setProfileDraft] = useState<Profile>(profile);
+  const [profileSaved, setProfileSaved] = useState(false);
+  const [settings, setSettings] = useState<AppSettings>(() => loadLS("pink-settings2", { bgValue: BG_PRESETS[0].value, ringtone: null, ringtoneName: "" }));
+  const [contacts, setContacts] = useState<Contact[]>(() => loadLS("pink-contacts2", []));
+  const [groups, setGroups] = useState<Group[]>(() => loadLS("pink-groups2", []));
+  const [dmMessages, setDmMessages] = useState<Record<string, ChatMsg[]>>(() => loadLS("pink-dms", {}));
+  const [groupMessages, setGroupMessages] = useState<Record<string, ChatMsg[]>>(() => loadLS("pink-grpmsgs", {}));
+  const [globalMessages, setGlobalMessages] = useState<ChatMsg[]>([]);
   const [statusPosts, setStatusPosts] = useState<StatusPost[]>([]);
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([]);
-  const [profile, setProfile] = useState<Profile>({ name: "", bio: "", picture: null });
-  const [profileDraft, setProfileDraft] = useState<Profile>({ name: "", bio: "", picture: null });
-  const [profileSaved, setProfileSaved] = useState(false);
-  const [settings, setSettings] = useState<AppSettings>({ bgValue: BG_PRESETS[0].value, ringtone: null, ringtoneName: "", notificationsOn: true });
   const [wsReady, setWsReady] = useState(false);
-  const [myId] = useState(() => "user_" + Math.random().toString(36).slice(2, 8));
+  const [activeTab, setActiveTab] = useState<Tab>("chats");
+  const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const [input, setInput] = useState("");
+  const [unread, setUnread] = useState<Record<string, number>>({});
+  const [newContactCode, setNewContactCode] = useState("");
+  const [contactError, setContactError] = useState("");
+  const [showCreateGroup, setShowCreateGroup] = useState(false);
+  const [newGroupName, setNewGroupName] = useState("");
+  const [newGroupMembers, setNewGroupMembers] = useState<Set<string>>(new Set());
+  const [managingGroupId, setManagingGroupId] = useState<string | null>(null);
+  const [statusDraft, setStatusDraft] = useState<{ url: string; type: "image"|"video" } | null>(null);
+  const [statusCaption, setStatusCaption] = useState("");
   const [callState, setCallState] = useState<CallState>(null);
-  const [callFrom, setCallFrom] = useState<{ id: string; name: string } | null>(null);
+  const [callPeerId, setCallPeerId] = useState<string | null>(null);
+  const [callPeerName, setCallPeerName] = useState("");
   const [callDuration, setCallDuration] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
-  const [statusDraft, setStatusDraft] = useState<{ url: string; type: "image" | "video" } | null>(null);
-  const [statusCaption, setStatusCaption] = useState("");
-  const [bgDragOver, setBgDragOver] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
-  const ringtoneAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ringtoneRef = useRef<HTMLAudioElement | null>(null);
   const ringIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const callTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const pendingOfferRef = useRef<RTCSessionDescriptionInit | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const profilePicRef = useRef<HTMLInputElement>(null);
   const statusFileRef = useRef<HTMLInputElement>(null);
@@ -89,7 +97,25 @@ export default function PinkChatApp() {
 
   const myName = profile.name || myId;
 
-  // ── WS SETUP ─────────────────────────────────────────────────────
+  // ── Persist ─────────────────────────────────────────────────────────
+  useEffect(() => { localStorage.setItem("pink-myId", JSON.stringify(myId)); }, [myId]);
+  useEffect(() => { localStorage.setItem("pink-profile", JSON.stringify(profile)); }, [profile]);
+  useEffect(() => { localStorage.setItem("pink-settings2", JSON.stringify(settings)); }, [settings]);
+  useEffect(() => { localStorage.setItem("pink-contacts2", JSON.stringify(contacts)); }, [contacts]);
+  useEffect(() => { localStorage.setItem("pink-groups2", JSON.stringify(groups)); }, [groups]);
+  useEffect(() => { localStorage.setItem("pink-dms", JSON.stringify(dmMessages)); }, [dmMessages]);
+  useEffect(() => { localStorage.setItem("pink-grpmsgs", JSON.stringify(groupMessages)); }, [groupMessages]);
+  useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [activeConvId, dmMessages, groupMessages, globalMessages]);
+  useEffect(() => { if (activeTab === "profile") { setProfileDraft(profile); setProfileSaved(false); } }, [activeTab]);
+
+  // Call timer
+  useEffect(() => {
+    if (callState === "in-call") { callTimerRef.current = setInterval(() => setCallDuration(d => d + 1), 1000); }
+    else { clearInterval(callTimerRef.current!); setCallDuration(0); }
+    return () => clearInterval(callTimerRef.current!);
+  }, [callState]);
+
+  // ── WebSocket ────────────────────────────────────────────────────────
   useEffect(() => {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(`${proto}//${window.location.host}/api/ws`);
@@ -98,136 +124,127 @@ export default function PinkChatApp() {
     ws.onopen = () => {
       ws.send(JSON.stringify({ type: "register", userId: myId, name: myName }));
       setWsReady(true);
-      requestNotifPermission();
+      if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
     };
 
     ws.onmessage = (ev) => {
-      let msg: Record<string, unknown>;
-      try { msg = JSON.parse(ev.data); } catch { return; }
-      const type = msg.type as string;
+      let msg: Record<string, unknown>; try { msg = JSON.parse(ev.data); } catch { return; }
+      const t = msg.type as string;
 
-      if (type === "welcome") {
-        const history = (msg.chatHistory as ChatMsg[]) || [];
-        const statuses = (msg.statusHistory as StatusPost[]) || [];
-        const users = (msg.onlineUsers as OnlineUser[]) || [];
-        setChat(history);
-        setStatusPosts(statuses);
-        setOnlineUsers(users);
-        return;
-      }
-      if (type === "chat") {
-        const m = msg as unknown as ChatMsg;
-        setChat((p) => [...p, m]);
-        if (m.fromId !== myId) showNotif(m.fromName, m.text);
-        return;
-      }
-      if (type === "user-joined" || type === "user-left" || type === "online-users") {
+      if (t === "welcome") {
+        setGlobalMessages((msg.globalChat as ChatMsg[]) || []);
+        setStatusPosts((msg.statusHistory as StatusPost[]) || []);
         setOnlineUsers((msg.onlineUsers as OnlineUser[]) || []);
         return;
       }
-      if (type === "call-announce") {
-        const fromId = msg.fromId as string;
-        const fromName = msg.fromName as string;
-        if (fromId === myId) return;
-        setCallFrom({ id: fromId, name: fromName });
-        setCallState("incoming");
-        startRingtone();
-        showNotif("📞 Incoming Call", `${fromName} is calling...`);
+      if (t === "online-users") { setOnlineUsers((msg.onlineUsers as OnlineUser[]) || []); return; }
+
+      if (t === "chat") {
+        const m = msg as unknown as ChatMsg;
+        setGlobalMessages(p => [...p, m]);
+        if (m.fromId !== myId) { bumpUnread("global"); showNotif(m.fromName, m.text); }
         return;
       }
-      if (type === "call-end") {
-        if (msg.fromId !== myId) cleanupCall(false);
+
+      if (t === "dm") {
+        const from = msg.from as string; const fromName = msg.fromName as string;
+        const m: ChatMsg = { id: msg.id as string, fromId: from, fromName, text: msg.text as string, timestamp: msg.timestamp as number };
+        setDmMessages(p => {
+          const prev = p[from] || []; const next = [...prev, m];
+          return { ...p, [from]: next.slice(-200) };
+        });
+        // Auto-add to contacts if unknown
+        setContacts(prev => {
+          if (prev.some(c => c.userId === from)) return prev;
+          return [...prev, { userId: from, name: fromName, addedAt: Date.now() }];
+        });
+        if (activeConvId !== `dm_${from}` || activeTab !== "chats") { bumpUnread(`dm_${from}`); }
+        showNotif(fromName, msg.text as string);
         return;
       }
-      if (type === "signal") {
+
+      if (t === "group-message") {
+        const gid = msg.groupId as string; const fromName = msg.fromName as string;
+        const m: ChatMsg = { id: msg.id as string, fromId: msg.from as string, fromName, text: msg.text as string, timestamp: msg.timestamp as number };
+        setGroupMessages(p => {
+          const prev = p[gid] || []; const next = [...prev, m];
+          return { ...p, [gid]: next.slice(-200) };
+        });
+        // Auto-add group if unknown
+        setGroups(prev => {
+          if (prev.some(g => g.id === gid)) return prev;
+          return [...prev, { id: gid, name: msg.groupName as string || gid, members: [], createdAt: Date.now() }];
+        });
+        if (activeConvId !== `group_${gid}` || activeTab !== "chats") { bumpUnread(`group_${gid}`); }
+        showNotif(`${msg.groupName || "Group"}: ${fromName}`, msg.text as string);
+        return;
+      }
+
+      if (t === "call-announce") {
+        if (msg.fromId === myId) return;
+        setCallPeerId(msg.fromId as string); setCallPeerName(msg.fromName as string);
+        setCallState("incoming"); startRingtone();
+        showNotif("📞 Incoming Call", `${msg.fromName} is calling...`);
+        return;
+      }
+
+      if (t === "call-accepted") {
+        // I'm the caller, B accepted — now create offer
+        const peerId = msg.fromId as string;
+        setCallPeerId(peerId); setCallPeerName(msg.fromName as string);
+        startCallerWebRTC(peerId);
+        return;
+      }
+
+      if (t === "call-end") { if ((msg.fromId as string) !== myId) cleanupCall(false); return; }
+
+      if (t === "signal") {
         const sig = msg.signal as Record<string, unknown>;
-        const fromId = msg.from as string;
-        const fromName = msg.fromName as string;
-        if (sig.type === "offer") {
-          pendingOfferRef.current = sig as RTCSessionDescriptionInit;
-          setCallFrom((prev) => prev || { id: fromId, name: fromName });
-          return;
-        }
-        if (sig.type === "answer" && pcRef.current) {
+        const from = msg.from as string;
+        if (sig.type === "offer") handleOffer(from, sig as RTCSessionDescriptionInit);
+        else if (sig.type === "answer" && pcRef.current) {
           pcRef.current.setRemoteDescription(new RTCSessionDescription(sig as RTCSessionDescriptionInit));
           setCallState("in-call");
-          return;
-        }
-        if (sig.type === "ice" && pcRef.current) {
+        } else if (sig.type === "ice" && pcRef.current) {
           pcRef.current.addIceCandidate(new RTCIceCandidate(sig.candidate as RTCIceCandidateInit)).catch(() => {});
-          return;
         }
+        return;
       }
-      if (type === "status") {
+
+      if (t === "status") {
         const s = msg as unknown as StatusPost;
-        setStatusPosts((p) => {
-          if (p.find((x) => x.id === s.id)) return p;
-          return [s, ...p];
-        });
-        if (s.fromId !== myId) showNotif(`📸 ${s.fromName} posted a status`, s.caption || "New photo");
+        setStatusPosts(p => { if (p.some(x => x.id === s.id)) return p; return [s, ...p]; });
+        if (s.fromId !== myId) showNotif(`📸 ${s.fromName}`, s.caption || "New status");
         return;
       }
     };
+
     ws.onerror = () => setWsReady(false);
     ws.onclose = () => setWsReady(false);
     return () => ws.close();
   }, [myId]);
 
-  // Re-register when name changes
   useEffect(() => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
+    if (wsRef.current?.readyState === WebSocket.OPEN)
       wsRef.current.send(JSON.stringify({ type: "update-name", name: myName }));
-    }
   }, [myName]);
 
-  // Call timer
-  useEffect(() => {
-    if (callState === "in-call") {
-      callTimerRef.current = setInterval(() => setCallDuration((d) => d + 1), 1000);
-    } else {
-      clearInterval(callTimerRef.current!);
-      setCallDuration(0);
-    }
-    return () => clearInterval(callTimerRef.current!);
-  }, [callState]);
+  const bumpUnread = (convId: string) => setUnread(p => ({ ...p, [convId]: (p[convId] || 0) + 1 }));
+  const clearUnread = (convId: string) => setUnread(p => { const n = { ...p }; delete n[convId]; return n; });
 
-  useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [chat]);
-  useEffect(() => { if (activeTab === "profile") { setProfileDraft(profile); setProfileSaved(false); } }, [activeTab]);
-
-  // ── RINGTONE ─────────────────────────────────────────────────────
+  // ── Ringtone ─────────────────────────────────────────────────────────
   const startRingtone = () => {
     if (settings.ringtone) {
-      const a = new Audio(settings.ringtone);
-      a.loop = true;
-      a.play().catch(() => {});
-      ringtoneAudioRef.current = a;
+      const a = new Audio(settings.ringtone); a.loop = true; a.play().catch(() => {});
+      ringtoneRef.current = a;
     } else {
-      // Generate a simple ring using Web Audio
-      const play = () => {
-        try {
-          const ctx = new AudioContext();
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.connect(gain); gain.connect(ctx.destination);
-          osc.frequency.value = 480;
-          gain.gain.setValueAtTime(0.3, ctx.currentTime);
-          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4);
-          osc.start(); osc.stop(ctx.currentTime + 0.4);
-        } catch { /* ignore */ }
-      };
-      play();
-      ringIntervalRef.current = setInterval(play, 1500);
+      const play = () => { try { const ctx = new AudioContext(); const o = ctx.createOscillator(); const g = ctx.createGain(); o.connect(g); g.connect(ctx.destination); o.frequency.value = 480; g.gain.setValueAtTime(0.3, ctx.currentTime); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45); o.start(); o.stop(ctx.currentTime + 0.45); } catch {} };
+      play(); ringIntervalRef.current = setInterval(play, 1600);
     }
   };
+  const stopRingtone = () => { ringtoneRef.current?.pause(); ringtoneRef.current = null; clearInterval(ringIntervalRef.current!); ringIntervalRef.current = null; };
 
-  const stopRingtone = () => {
-    ringtoneAudioRef.current?.pause();
-    ringtoneAudioRef.current = null;
-    clearInterval(ringIntervalRef.current!);
-    ringIntervalRef.current = null;
-  };
-
-  // ── WEBRTC ───────────────────────────────────────────────────────
+  // ── WebRTC ───────────────────────────────────────────────────────────
   const sendSignal = useCallback((toId: string, signal: unknown) => {
     wsRef.current?.send(JSON.stringify({ type: "signal", to: toId, signal }));
   }, []);
@@ -235,12 +252,11 @@ export default function PinkChatApp() {
   const makePc = useCallback((peerId: string) => {
     const pc = new RTCPeerConnection({ iceServers: ICE });
     pcRef.current = pc;
-    pc.onicecandidate = (e) => { if (e.candidate) sendSignal(peerId, { type: "ice", candidate: e.candidate }); };
-    pc.ontrack = (e) => {
-      const audio = remoteAudioRef.current || new Audio();
-      audio.autoplay = true;
-      audio.srcObject = e.streams[0];
-      remoteAudioRef.current = audio;
+    pc.onicecandidate = e => { if (e.candidate) sendSignal(peerId, { type: "ice", candidate: e.candidate }); };
+    pc.ontrack = e => {
+      let a = remoteAudioRef.current;
+      if (!a) { a = new Audio(); remoteAudioRef.current = a; }
+      a.autoplay = true; a.srcObject = e.streams[0];
     };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "connected") setCallState("in-call");
@@ -249,498 +265,621 @@ export default function PinkChatApp() {
     return pc;
   }, [sendSignal]);
 
-  const startCall = async () => {
-    setCallFrom(null);
-    setCallState("calling");
-    wsRef.current?.send(JSON.stringify({ type: "call-announce" }));
-    // WebRTC offer will be sent once someone answers (we receive their signal)
-  };
-
-  const answerCall = async () => {
-    stopRingtone();
-    setCallState("in-call");
-    const peerId = callFrom?.id;
-    if (!peerId) return;
+  // Called when I'm the CALLER and the callee accepted
+  const startCallerWebRTC = async (peerId: string) => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
       localStreamRef.current = stream;
       const pc = makePc(peerId);
-      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
-      if (pendingOfferRef.current) {
-        await pc.setRemoteDescription(new RTCSessionDescription(pendingOfferRef.current));
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        sendSignal(peerId, { type: "answer", sdp: answer.sdp });
-        pendingOfferRef.current = null;
-      } else {
-        // No offer yet — we need to send offer ourselves (caller accepted while calling)
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        sendSignal(peerId, { type: "offer", sdp: offer.sdp });
-      }
-    } catch {
-      setChat((p) => [...p, { id: Date.now().toString(), fromId: "system", fromName: "System", text: "⚠️ Mic access denied.", timestamp: Date.now() }]);
-      cleanupCall(false);
-    }
+      stream.getTracks().forEach(t => pc.addTrack(t, stream));
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      sendSignal(peerId, { type: "offer", sdp: offer.sdp });
+    } catch { cleanupCall(false); }
+  };
+
+  // Called when I'm the CALLEE and receive an offer
+  const handleOffer = async (peerId: string, offer: RTCSessionDescriptionInit) => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      localStreamRef.current = stream;
+      const pc = makePc(peerId);
+      stream.getTracks().forEach(t => pc.addTrack(t, stream));
+      await pc.setRemoteDescription(new RTCSessionDescription(offer));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      sendSignal(peerId, { type: "answer", sdp: answer.sdp });
+      setCallState("in-call");
+    } catch { cleanupCall(false); }
+  };
+
+  const callContact = (contactId: string, contactName: string) => {
+    setCallPeerId(contactId); setCallPeerName(contactName);
+    setCallState("calling");
+    wsRef.current?.send(JSON.stringify({ type: "call-contact", to: contactId }));
+  };
+
+  const answerCall = () => {
+    stopRingtone();
+    if (!callPeerId) return;
+    setCallState("in-call"); // UI update; WebRTC starts after we send call-accepted
+    wsRef.current?.send(JSON.stringify({ type: "call-accepted", to: callPeerId }));
+    // WebRTC will start when we receive the offer from caller
   };
 
   const cleanupCall = (broadcast = true) => {
     stopRingtone();
-    if (broadcast) wsRef.current?.send(JSON.stringify({ type: "call-end" }));
-    localStreamRef.current?.getTracks().forEach((t) => t.stop());
+    if (broadcast && callPeerId) wsRef.current?.send(JSON.stringify({ type: "call-end", to: callPeerId }));
+    localStreamRef.current?.getTracks().forEach(t => t.stop());
     localStreamRef.current = null;
-    if (remoteAudioRef.current) { remoteAudioRef.current.srcObject = null; }
-    pcRef.current?.close();
-    pcRef.current = null;
-    setCallState(null);
-    setCallFrom(null);
-    setIsMuted(false);
-    pendingOfferRef.current = null;
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
+    pcRef.current?.close(); pcRef.current = null;
+    setCallState(null); setCallPeerId(null); setCallPeerName(""); setIsMuted(false);
   };
 
-  // ── CHAT ─────────────────────────────────────────────────────────
+  const toggleMute = () => {
+    localStreamRef.current?.getAudioTracks().forEach(t => { t.enabled = isMuted; });
+    setIsMuted(m => !m);
+  };
+
+  // ── Messaging ────────────────────────────────────────────────────────
   const sendMessage = () => {
-    if (!input.trim()) return;
-    const msg: ChatMsg = { id: Date.now().toString(), fromId: myId, fromName: myName, text: input, timestamp: Date.now() };
-    wsRef.current?.send(JSON.stringify({ type: "chat", ...msg }));
+    if (!input.trim() || !activeConvId) return;
+    const id = Date.now().toString();
+    if (activeConvId === "global") {
+      const m: ChatMsg = { id, fromId: myId, fromName: myName, text: input, timestamp: Date.now() };
+      wsRef.current?.send(JSON.stringify({ type: "chat", ...m }));
+    } else if (activeConvId.startsWith("dm_")) {
+      const toId = activeConvId.slice(3);
+      const m: ChatMsg = { id, fromId: myId, fromName: myName, text: input, timestamp: Date.now() };
+      setDmMessages(p => { const prev = p[toId] || []; return { ...p, [toId]: [...prev, m].slice(-200) }; });
+      wsRef.current?.send(JSON.stringify({ type: "dm", to: toId, ...m }));
+    } else if (activeConvId.startsWith("group_")) {
+      const gid = activeConvId.slice(6);
+      const grp = groups.find(g => g.id === gid);
+      const m: ChatMsg = { id, fromId: myId, fromName: myName, text: input, timestamp: Date.now() };
+      setGroupMessages(p => { const prev = p[gid] || []; return { ...p, [gid]: [...prev, m].slice(-200) }; });
+      if (grp) wsRef.current?.send(JSON.stringify({ type: "group-message", groupId: gid, groupName: grp.name, memberIds: grp.members, ...m }));
+    }
     setInput("");
   };
 
-  // ── STATUS ───────────────────────────────────────────────────────
-  const handleStatusFile = (file: File) => {
-    const isVideo = file.type.startsWith("video/");
-    const reader = new FileReader();
-    reader.onload = (e) => setStatusDraft({ url: e.target?.result as string, type: isVideo ? "video" : "image" });
-    reader.readAsDataURL(file);
+  // ── Contacts ─────────────────────────────────────────────────────────
+  const addContact = () => {
+    const code = newContactCode.trim();
+    if (!code) { setContactError("Enter a friend code."); return; }
+    if (code === myId) { setContactError("That's your own code!"); return; }
+    if (contacts.some(c => c.userId === code)) { setContactError("Already in contacts."); return; }
+    setContacts(p => [...p, { userId: code, name: code, addedAt: Date.now() }]);
+    setNewContactCode(""); setContactError("");
   };
 
+  const openDM = (contactId: string) => {
+    setActiveConvId(`dm_${contactId}`);
+    setActiveTab("chats");
+    clearUnread(`dm_${contactId}`);
+  };
+
+  // ── Groups ───────────────────────────────────────────────────────────
+  const createGroup = () => {
+    if (!newGroupName.trim()) return;
+    const id = "grp_" + Date.now().toString(36);
+    const members = [...Array.from(newGroupMembers), myId];
+    setGroups(p => [...p, { id, name: newGroupName.trim(), members, createdAt: Date.now() }]);
+    setNewGroupName(""); setNewGroupMembers(new Set()); setShowCreateGroup(false);
+  };
+
+  const addMemberToGroup = (groupId: string, userId: string) => {
+    setGroups(p => p.map(g => g.id === groupId && !g.members.includes(userId) ? { ...g, members: [...g.members, userId] } : g));
+  };
+
+  const removeMemberFromGroup = (groupId: string, userId: string) => {
+    setGroups(p => p.map(g => g.id === groupId ? { ...g, members: g.members.filter(m => m !== userId) } : g));
+  };
+
+  const openGroup = (groupId: string) => {
+    setActiveConvId(`group_${groupId}`);
+    setActiveTab("chats");
+    clearUnread(`group_${groupId}`);
+  };
+
+  // ── Status ───────────────────────────────────────────────────────────
   const postStatus = async () => {
     if (!statusDraft) return;
     let mediaUrl = statusDraft.url;
     if (statusDraft.type === "image") mediaUrl = await compressImage(mediaUrl);
-    const post: StatusPost = {
-      id: Date.now().toString(), fromId: myId, fromName: myName,
-      mediaUrl, mediaType: statusDraft.type, caption: statusCaption, timestamp: Date.now(),
-    };
+    const post: StatusPost = { id: Date.now().toString(), fromId: myId, fromName: myName, mediaUrl, mediaType: statusDraft.type, caption: statusCaption, timestamp: Date.now() };
     wsRef.current?.send(JSON.stringify({ type: "status", ...post }));
-    setStatusDraft(null);
-    setStatusCaption("");
+    setStatusDraft(null); setStatusCaption("");
   };
 
-  // ── SETTINGS ─────────────────────────────────────────────────────
-  const handleRingtoneFile = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = (e) => setSettings((s) => ({ ...s, ringtone: e.target?.result as string, ringtoneName: file.name }));
-    reader.readAsDataURL(file);
-  };
-
-  const handleBgImage = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = (e) => setSettings((s) => ({ ...s, bgValue: `url("${e.target?.result}")` }));
-    reader.readAsDataURL(file);
-  };
-
-  const toggleMute = () => {
-    localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = isMuted; });
-    setIsMuted((m) => !m);
-  };
-
-  const fmt = (s: number) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
-
+  // ── Derived ───────────────────────────────────────────────────────────
   const isDark = settings.bgValue === "#0a0a0a" || settings.bgValue.includes("1e1b2e");
-  const textBase = isDark ? "text-gray-100" : "text-gray-800";
-  const textMuted = isDark ? "text-gray-400" : "text-gray-500";
-  const cardBg = isDark ? "bg-gray-800 border-gray-700" : "bg-white border-pink-100";
-  const inputBg = isDark ? "bg-gray-700 border-gray-600 text-gray-100 placeholder:text-gray-400" : "bg-pink-50 border-pink-200";
+  const tx = isDark ? "text-gray-100" : "text-gray-800";
+  const txm = isDark ? "text-gray-400" : "text-gray-500";
+  const card = isDark ? "bg-gray-800 border-gray-700" : "bg-white border-pink-100";
+  const inpCls = `rounded-full text-sm ${isDark ? "bg-gray-700 border-gray-600 text-gray-100 placeholder:text-gray-400" : "bg-pink-50 border-pink-200"}`;
+  const fmt = (s: number) => `${String(Math.floor(s/60)).padStart(2,"0")}:${String(s%60).padStart(2,"0")}`;
+
+  const convMessages = (): ChatMsg[] => {
+    if (!activeConvId) return [];
+    if (activeConvId === "global") return globalMessages;
+    if (activeConvId.startsWith("dm_")) return dmMessages[activeConvId.slice(3)] || [];
+    if (activeConvId.startsWith("group_")) return groupMessages[activeConvId.slice(6)] || [];
+    return [];
+  };
+
+  const convTitle = (): string => {
+    if (!activeConvId) return "";
+    if (activeConvId === "global") return "🌐 Global Chat";
+    if (activeConvId.startsWith("dm_")) {
+      const uid = activeConvId.slice(3);
+      return contacts.find(c => c.userId === uid)?.name || uid;
+    }
+    if (activeConvId.startsWith("group_")) return groups.find(g => g.id === activeConvId.slice(6))?.name || "Group";
+    return "";
+  };
+
+  const isOnline = (uid: string) => onlineUsers.some(u => u.userId === uid);
 
   const tabs: { id: Tab; icon: string; label: string }[] = [
-    { id: "chat", icon: "💬", label: "Chat" },
-    { id: "status", icon: "📸", label: "Status" },
-    { id: "online", icon: "🌐", label: "Online" },
+    { id: "chats",    icon: "💬", label: "Chats" },
+    { id: "contacts", icon: "👤", label: "Contacts" },
+    { id: "groups",   icon: "👥", label: "Groups" },
     { id: "settings", icon: "⚙️", label: "Settings" },
-    { id: "profile", icon: "🌸", label: "Profile" },
+    { id: "profile",  icon: "🌸", label: "Profile" },
   ];
 
+  // ── Shared message list renderer ──────────────────────────────────────
+  const renderMessages = (msgs: ChatMsg[]) => (
+    <div className="flex-1 overflow-y-auto p-3 space-y-2 min-h-0">
+      {msgs.length === 0 && (
+        <div className={`text-center py-12 ${txm}`}><p className="text-4xl mb-2">💬</p><p className="text-sm">No messages yet.</p></div>
+      )}
+      {msgs.map(msg => {
+        const isMe = msg.fromId === myId;
+        return (
+          <motion.div key={msg.id} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }}
+            className={`flex items-end gap-2 ${isMe ? "justify-end" : "justify-start"}`}>
+            {!isMe && (
+              <div className="w-7 h-7 rounded-full bg-pink-200 flex items-center justify-center text-xs font-bold text-pink-600 shrink-0">
+                {msg.fromName[0]?.toUpperCase()}
+              </div>
+            )}
+            <div className={`max-w-[72%] ${isMe ? "items-end" : "items-start"} flex flex-col`}>
+              {!isMe && <p className="text-xs text-pink-400 mb-0.5 ml-1 font-medium">{msg.fromName}</p>}
+              <div className={`px-3.5 py-2 rounded-2xl text-sm shadow-sm ${isMe
+                ? "bg-gradient-to-br from-pink-500 to-rose-500 text-white rounded-br-sm"
+                : isDark ? "bg-gray-700 text-gray-100 rounded-bl-sm" : "bg-white border border-pink-100 text-gray-800 rounded-bl-sm"}`}>
+                {msg.text}
+              </div>
+              <p className={`text-xs mt-0.5 mx-1 ${txm}`}>{new Date(msg.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p>
+            </div>
+            {isMe && profile.picture ? (
+              <img src={profile.picture} className="w-6 h-6 rounded-full object-cover shrink-0 border border-pink-300" alt="" />
+            ) : isMe ? (
+              <div className="w-6 h-6 rounded-full bg-pink-400 flex items-center justify-center text-xs text-white shrink-0 font-bold">{myName[0]?.toUpperCase()}</div>
+            ) : null}
+          </motion.div>
+        );
+      })}
+      <div ref={messagesEndRef} />
+    </div>
+  );
+
+  // Build conversation list
+  const allConvs = [
+    { id: "global", name: "Global Chat", sub: "🌐 Everyone", icon: "🌐", count: unread["global"] || 0, last: globalMessages.slice(-1)[0] },
+    ...contacts.map(c => ({
+      id: `dm_${c.userId}`, name: c.name || c.userId, sub: isOnline(c.userId) ? "● Online" : "○ Offline",
+      icon: null, initials: (c.name || c.userId)[0]?.toUpperCase(),
+      count: unread[`dm_${c.userId}`] || 0, last: (dmMessages[c.userId] || []).slice(-1)[0],
+      contactId: c.userId,
+    })),
+    ...groups.map(g => ({
+      id: `group_${g.id}`, name: g.name, sub: `${g.members.length} members`,
+      icon: "👥", count: unread[`group_${g.id}`] || 0, last: (groupMessages[g.id] || []).slice(-1)[0],
+    })),
+  ].sort((a, b) => (b.last?.timestamp || 0) - (a.last?.timestamp || 0));
+
+  const managingGroup = managingGroupId ? groups.find(g => g.id === managingGroupId) : null;
+
   return (
-    <div
-      className="h-screen flex flex-col max-w-md mx-auto shadow-2xl overflow-hidden relative"
-      style={{ background: settings.bgValue.startsWith("url") ? `${settings.bgValue} center/cover no-repeat` : settings.bgValue }}
-    >
-      {/* ── CALL OVERLAY ──────────────────────────────────────────── */}
+    <div className="h-screen flex flex-col max-w-md mx-auto shadow-2xl overflow-hidden relative"
+      style={{ background: settings.bgValue.startsWith("url") ? `${settings.bgValue} center/cover no-repeat` : settings.bgValue }}>
+
+      {/* ── CALL OVERLAY ──────────────────────────────────────────────── */}
       <AnimatePresence>
         {callState && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex flex-col items-center justify-between py-14 text-white"
+            className="fixed inset-0 z-50 flex flex-col items-center justify-between py-14"
             style={{ background: "linear-gradient(180deg,#1a0533 0%,#0d0020 100%)" }}>
-
-            <div className="text-center space-y-1">
+            <div className="text-center space-y-1 text-white">
               <p className="text-pink-300 text-xs tracking-[0.2em] uppercase">
-                {callState === "calling" ? "Calling everyone..." : callState === "incoming" ? "Incoming Call 📞" : "In Call"}
+                {callState === "calling" ? "Calling..." : callState === "incoming" ? "Incoming Call 📞" : "In Call"}
               </p>
-              <p className="text-4xl font-bold">{callFrom?.name || "Pink Chat"}</p>
-              {callState === "in-call" && <p className="text-pink-300 font-mono text-lg">{fmt(callDuration)}</p>}
+              <p className="text-4xl font-bold">{callPeerName || "Unknown"}</p>
+              {callState === "in-call" && <p className="text-pink-300 font-mono text-xl mt-1">{fmt(callDuration)}</p>}
             </div>
-
             <div className="relative flex items-center justify-center">
-              {(callState === "calling" || callState === "incoming") && [1.3, 1.6, 1.9].map((s, i) => (
-                <motion.div key={i} animate={{ scale: [1, s, 1], opacity: [0.4, 0.05, 0.4] }}
+              {(callState === "calling" || callState === "incoming") && [1.3,1.6,1.9].map((s,i) => (
+                <motion.div key={i} animate={{ scale: [1,s,1], opacity: [0.4,0.05,0.4] }}
                   transition={{ repeat: Infinity, duration: 2.5, delay: i * 0.4 }}
                   className="absolute w-32 h-32 rounded-full border border-pink-400" />
               ))}
               <div className="w-32 h-32 rounded-full bg-gradient-to-br from-pink-500 to-rose-600 flex items-center justify-center text-5xl shadow-2xl border-4 border-pink-400">
-                {callFrom ? "💗" : "📞"}
+                {callPeerName[0]?.toUpperCase() || "?"}
               </div>
             </div>
-
-            <div className="space-y-6 w-full px-10">
-              {callState === "incoming" ? (
-                <div className="flex justify-center gap-10">
-                  <div className="flex flex-col items-center gap-2">
-                    <button onClick={() => cleanupCall(true)} className="w-16 h-16 rounded-full bg-red-500 hover:bg-red-600 flex items-center justify-center text-2xl transition-all shadow-lg">📵</button>
-                    <span className="text-xs text-gray-300">Decline</span>
-                  </div>
-                  <div className="flex flex-col items-center gap-2">
-                    <button onClick={answerCall} className="w-16 h-16 rounded-full bg-emerald-500 hover:bg-emerald-600 flex items-center justify-center text-2xl transition-all shadow-lg">📞</button>
-                    <span className="text-xs text-gray-300">Answer</span>
-                  </div>
+            <div className="flex justify-center gap-10 text-white">
+              {callState === "incoming" ? <>
+                <div className="flex flex-col items-center gap-2">
+                  <button onClick={() => cleanupCall(true)} className="w-16 h-16 rounded-full bg-red-500 text-2xl flex items-center justify-center shadow-xl">📵</button>
+                  <span className="text-xs text-gray-300">Decline</span>
                 </div>
-              ) : (
-                <div className="flex justify-center gap-8">
-                  <div className="flex flex-col items-center gap-2">
-                    <button onClick={toggleMute} className={`w-14 h-14 rounded-full flex items-center justify-center text-xl shadow-lg transition-all ${isMuted ? "bg-yellow-500" : "bg-gray-600 hover:bg-gray-500"}`}>
-                      {isMuted ? "🔇" : "🎙️"}
-                    </button>
-                    <span className="text-xs text-gray-300">{isMuted ? "Unmute" : "Mute"}</span>
-                  </div>
-                  <div className="flex flex-col items-center gap-2">
-                    <button onClick={() => cleanupCall(true)} className="w-16 h-16 rounded-full bg-red-500 hover:bg-red-600 flex items-center justify-center text-2xl shadow-lg">📵</button>
-                    <span className="text-xs text-gray-300">End</span>
-                  </div>
+                <div className="flex flex-col items-center gap-2">
+                  <button onClick={answerCall} className="w-16 h-16 rounded-full bg-emerald-500 text-2xl flex items-center justify-center shadow-xl">📞</button>
+                  <span className="text-xs text-gray-300">Answer</span>
                 </div>
-              )}
+              </> : <>
+                <div className="flex flex-col items-center gap-2">
+                  <button onClick={toggleMute} className={`w-14 h-14 rounded-full text-xl flex items-center justify-center shadow-lg ${isMuted ? "bg-yellow-500" : "bg-gray-600"}`}>
+                    {isMuted ? "🔇" : "🎙️"}
+                  </button>
+                  <span className="text-xs text-gray-300">{isMuted ? "Unmute" : "Mute"}</span>
+                </div>
+                <div className="flex flex-col items-center gap-2">
+                  <button onClick={() => cleanupCall(true)} className="w-16 h-16 rounded-full bg-red-500 text-2xl flex items-center justify-center shadow-xl">📵</button>
+                  <span className="text-xs text-gray-300">End</span>
+                </div>
+              </>}
             </div>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* ── HEADER ────────────────────────────────────────────────── */}
-      <div className="bg-gradient-to-r from-pink-500 to-rose-400 text-white px-4 py-3 flex items-center justify-between shrink-0 shadow-md">
-        <div className="flex items-center gap-2.5">
-          {profile.picture ? (
-            <img src={profile.picture} className="w-9 h-9 rounded-full object-cover border-2 border-white/50 shadow" alt="" />
-          ) : <div className="text-2xl">💗</div>}
-          <div>
-            <p className="font-bold text-base leading-tight">{profile.name || "Pink Chat"}</p>
-            <div className="flex items-center gap-1.5">
-              <span className={`w-1.5 h-1.5 rounded-full ${wsReady ? "bg-emerald-300" : "bg-gray-400"}`} />
-              <span className="text-pink-100 text-xs">{wsReady ? `${onlineUsers.length} online` : "Connecting..."}</span>
+      {/* ── HEADER ────────────────────────────────────────────────────── */}
+      <div className="bg-gradient-to-r from-pink-500 to-rose-400 text-white px-4 py-3 flex items-center gap-3 shrink-0 shadow-md">
+        {activeConvId && activeTab === "chats" ? (
+          <>
+            <button onClick={() => setActiveConvId(null)} className="text-white/80 hover:text-white text-xl shrink-0">←</button>
+            <div className="flex-1 min-w-0">
+              <p className="font-bold text-base truncate">{convTitle()}</p>
+              {activeConvId.startsWith("dm_") && (
+                <p className="text-pink-100 text-xs">{isOnline(activeConvId.slice(3)) ? "● Online" : "○ Offline"}</p>
+              )}
+              {activeConvId.startsWith("group_") && (
+                <p className="text-pink-100 text-xs">{groups.find(g => g.id === activeConvId.slice(6))?.members.length || 0} members</p>
+              )}
             </div>
-          </div>
-        </div>
-        <button onClick={startCall}
-          className="bg-white/20 hover:bg-white/30 text-white rounded-full px-3 py-1.5 text-sm font-medium transition-all flex items-center gap-1.5">
-          📞 <span className="text-xs">Call All</span>
-        </button>
+            {activeConvId.startsWith("dm_") && (
+              <button onClick={() => { const uid = activeConvId.slice(3); const c = contacts.find(x => x.userId === uid); callContact(uid, c?.name || uid); }}
+                className="bg-white/20 hover:bg-white/30 rounded-full w-9 h-9 flex items-center justify-center text-lg shrink-0">📞</button>
+            )}
+          </>
+        ) : (
+          <>
+            {profile.picture
+              ? <img src={profile.picture} className="w-9 h-9 rounded-full object-cover border-2 border-white/50 shrink-0" alt="" />
+              : <div className="text-2xl shrink-0">💗</div>}
+            <div className="flex-1 min-w-0">
+              <p className="font-bold text-base leading-tight">{profile.name || "Pink Chat"}</p>
+              <div className="flex items-center gap-1.5">
+                <span className={`w-1.5 h-1.5 rounded-full ${wsReady ? "bg-emerald-300" : "bg-gray-400"}`} />
+                <span className="text-pink-100 text-xs">{wsReady ? `${onlineUsers.length} online` : "Connecting..."}</span>
+              </div>
+            </div>
+            <button onClick={() => navigator.clipboard.writeText(myId).catch(()=>{})}
+              className="bg-white/20 hover:bg-white/30 rounded-full px-3 py-1.5 text-xs font-medium shrink-0">🔑 My Code</button>
+          </>
+        )}
       </div>
 
-      {/* ── TABS ──────────────────────────────────────────────────── */}
-      <div className={`flex shrink-0 border-b shadow-sm ${isDark ? "bg-gray-900 border-gray-700" : "bg-white border-pink-100"}`}>
-        {tabs.map((tab) => (
-          <button key={tab.id} onClick={() => setActiveTab(tab.id)}
-            className={`flex-1 flex flex-col items-center py-2 text-xs font-semibold transition-all ${
+      {/* ── TABS ──────────────────────────────────────────────────────── */}
+      <div className={`flex shrink-0 border-b ${isDark ? "bg-gray-900 border-gray-700" : "bg-white border-pink-100"}`}>
+        {tabs.map(tab => (
+          <button key={tab.id} onClick={() => { setActiveTab(tab.id); if (tab.id !== "chats") setActiveConvId(null); }}
+            className={`flex-1 flex flex-col items-center py-2 text-xs font-semibold transition-all relative ${
               activeTab === tab.id
                 ? `text-pink-500 border-b-2 border-pink-500 ${isDark ? "bg-gray-800" : "bg-pink-50"}`
-                : isDark ? "text-gray-500 hover:text-gray-300" : "text-gray-400 hover:text-pink-400"
-            }`}>
+                : isDark ? "text-gray-500 hover:text-gray-300" : "text-gray-400 hover:text-pink-400"}`}>
             <span className="text-base">{tab.icon}</span>
             {tab.label}
+            {tab.id === "chats" && Object.values(unread).reduce((a, b) => a + b, 0) > 0 && (
+              <span className="absolute top-1 right-2 w-4 h-4 bg-rose-500 text-white rounded-full text-[9px] font-bold flex items-center justify-center">
+                {Math.min(Object.values(unread).reduce((a,b)=>a+b,0),99)}
+              </span>
+            )}
           </button>
         ))}
       </div>
 
-      {/* ── CONTENT ───────────────────────────────────────────────── */}
+      {/* ── CONTENT ───────────────────────────────────────────────────── */}
       <div className="flex-1 overflow-y-auto min-h-0">
         <AnimatePresence mode="wait">
 
-          {/* CHAT */}
-          {activeTab === "chat" && (
-            <motion.div key="chat" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="flex flex-col h-full">
-              <div className="flex-1 p-3 space-y-2 overflow-y-auto min-h-0">
-                {chat.length === 0 && (
-                  <div className={`text-center py-8 ${textMuted}`}>
-                    <p className="text-3xl mb-2">💬</p>
-                    <p className="text-sm">No messages yet.</p>
-                    <p className="text-xs mt-1">Say hello to everyone! 💕</p>
-                  </div>
-                )}
-                {chat.map((msg) => {
-                  const isMe = msg.fromId === myId;
-                  const isSystem = msg.fromId === "system";
-                  return (
-                    <motion.div key={msg.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}
-                      className={`flex items-end gap-2 ${isMe ? "justify-end" : isSystem ? "justify-center" : "justify-start"}`}>
-                      {isSystem && <p className={`text-xs ${textMuted} py-0.5`}>{msg.text}</p>}
-                      {!isSystem && !isMe && (
-                        <>
-                          <div className="w-7 h-7 rounded-full bg-pink-200 flex items-center justify-center text-sm shrink-0 font-bold text-pink-600">
-                            {msg.fromName[0]?.toUpperCase()}
-                          </div>
-                          <div className="max-w-[72%]">
-                            <p className="text-xs text-pink-400 mb-0.5 ml-1 font-medium">{msg.fromName}</p>
-                            <div className={`px-3.5 py-2 rounded-2xl rounded-bl-sm shadow-sm text-sm ${isDark ? "bg-gray-700 text-gray-100" : "bg-white text-gray-800 border border-pink-100"}`}>
-                              {msg.text}
-                            </div>
-                          </div>
-                        </>
-                      )}
-                      {!isSystem && isMe && (
-                        <div className="max-w-[72%] flex items-end gap-1.5">
-                          <div className="bg-gradient-to-br from-pink-500 to-rose-500 text-white px-3.5 py-2 rounded-2xl rounded-br-sm shadow-sm text-sm">
-                            {msg.text}
-                          </div>
-                          {profile.picture
-                            ? <img src={profile.picture} className="w-6 h-6 rounded-full object-cover border border-pink-300 shrink-0" alt="" />
-                            : <div className="w-6 h-6 rounded-full bg-pink-400 flex items-center justify-center text-xs text-white shrink-0 font-bold">{myName[0]?.toUpperCase()}</div>
-                          }
-                        </div>
-                      )}
-                    </motion.div>
-                  );
-                })}
-                <div ref={messagesEndRef} />
-              </div>
-              <div className={`p-3 border-t shrink-0 ${isDark ? "bg-gray-900 border-gray-700" : "bg-white border-pink-100"}`}>
-                <div className="flex gap-2">
-                  <Input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === "Enter" && sendMessage()}
-                    placeholder="Message everyone... 💗" className={`rounded-full text-sm ${inputBg}`} />
-                  <Button onClick={sendMessage} className="bg-gradient-to-r from-pink-500 to-rose-500 text-white rounded-full w-10 h-10 p-0 shrink-0 shadow-md">
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4">
-                      <path d="M3.478 2.405a.75.75 0 00-.926.94l2.432 7.905H13.5a.75.75 0 010 1.5H4.984l-2.432 7.905a.75.75 0 00.926.94 60.519 60.519 0 0018.445-8.986.75.75 0 000-1.218A60.517 60.517 0 003.478 2.405z" />
-                    </svg>
-                  </Button>
-                </div>
-              </div>
-            </motion.div>
-          )}
-
-          {/* STATUS */}
-          {activeTab === "status" && (
-            <motion.div key="status" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="p-4 space-y-4">
-              <Card className={cardBg}>
-                <CardContent className="p-4 space-y-3">
-                  <p className="text-xs font-semibold text-pink-500 uppercase tracking-wide">Share a moment 📸</p>
-                  {statusDraft ? (
-                    <div className="relative rounded-xl overflow-hidden bg-black">
-                      {statusDraft.type === "image"
-                        ? <img src={statusDraft.url} className="w-full max-h-56 object-cover" alt="" />
-                        : <video src={statusDraft.url} controls className="w-full max-h-56" />}
-                      <button onClick={() => setStatusDraft(null)} className="absolute top-2 right-2 bg-black/60 text-white rounded-full w-7 h-7 flex items-center justify-center text-xs">✕</button>
+          {/* ── CHATS TAB ─────────────────────────────────────────────── */}
+          {activeTab === "chats" && !activeConvId && (
+            <motion.div key="chats-list" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="p-3 space-y-1.5">
+              {allConvs.map(conv => (
+                <button key={conv.id} onClick={() => { setActiveConvId(conv.id); clearUnread(conv.id); }}
+                  className={`w-full flex items-center gap-3 px-3 py-3 rounded-2xl transition-all text-left ${isDark ? "bg-gray-800 hover:bg-gray-700 border border-gray-700" : "bg-white hover:bg-pink-50 border border-pink-100"} shadow-sm`}>
+                  <div className="relative shrink-0">
+                    <div className={`w-12 h-12 rounded-full flex items-center justify-center text-xl font-bold shadow
+                      ${conv.icon ? "bg-gradient-to-br from-pink-300 to-rose-400 text-white" : "bg-gradient-to-br from-pink-200 to-rose-300 text-pink-700"}`}>
+                      {conv.icon || ("initials" in conv ? conv.initials : "?")}
                     </div>
-                  ) : (
-                    <button onClick={() => statusFileRef.current?.click()}
-                      className={`w-full border-2 border-dashed rounded-xl py-7 flex flex-col items-center gap-2 transition-all ${isDark ? "border-gray-600 text-gray-400 hover:border-pink-500" : "border-pink-200 text-pink-400 hover:border-pink-400 hover:bg-pink-50"}`}>
-                      <span className="text-3xl">🖼️</span>
-                      <span className="text-sm font-medium">Tap to add photo or video</span>
-                    </button>
-                  )}
-                  <input ref={statusFileRef} type="file" accept="image/*,video/*" className="hidden"
-                    onChange={(e) => { const f = e.target.files?.[0]; if (f) handleStatusFile(f); e.target.value = ""; }} />
-                  <Input value={statusCaption} onChange={(e) => setStatusCaption(e.target.value)} placeholder="Add a caption... 💕"
-                    className={`text-sm ${inputBg}`} />
-                  <Button onClick={postStatus} disabled={!statusDraft}
-                    className="w-full bg-gradient-to-r from-pink-500 to-rose-500 text-white rounded-full disabled:opacity-40 shadow-md">
-                    Post to Everyone 🌍
-                  </Button>
-                </CardContent>
-              </Card>
-
-              {statusPosts.length === 0 ? (
-                <div className={`text-center py-10 ${textMuted}`}>
-                  <p className="text-4xl mb-2">🌸</p><p className="text-sm">No status posts yet.</p>
-                </div>
-              ) : statusPosts.map((post) => (
-                <motion.div key={post.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}>
-                  <Card className={`${cardBg} overflow-hidden`}>
-                    <div className={`flex items-center gap-2.5 px-4 pt-3 pb-2`}>
-                      <div className="w-9 h-9 rounded-full bg-gradient-to-br from-pink-300 to-rose-400 flex items-center justify-center text-base font-bold text-white shrink-0">
-                        {post.fromName[0]?.toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <p className={`font-semibold text-sm truncate ${textBase}`}>{post.fromId === myId ? "You" : post.fromName}</p>
-                        <p className={`text-xs ${textMuted}`}>{new Date(post.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p>
-                      </div>
-                    </div>
-                    <div className="bg-black">
-                      {post.mediaType === "image" && post.mediaUrl
-                        ? <img src={post.mediaUrl} className="w-full max-h-80 object-cover" alt={post.caption} />
-                        : post.mediaType === "video" && post.mediaUrl
-                          ? <video src={post.mediaUrl} controls className="w-full max-h-80" />
-                          : <div className="h-32 flex items-center justify-center text-gray-500 text-sm">🎬 Video post</div>}
-                    </div>
-                    {post.caption && <div className={`px-4 py-2.5 text-sm ${textBase}`}>{post.caption}</div>}
-                  </Card>
-                </motion.div>
-              ))}
-            </motion.div>
-          )}
-
-          {/* ONLINE */}
-          {activeTab === "online" && (
-            <motion.div key="online" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="p-4 space-y-3">
-              <p className={`text-xs font-semibold uppercase tracking-wide ${textMuted}`}>
-                {onlineUsers.length} {onlineUsers.length === 1 ? "person" : "people"} online right now
-              </p>
-              {onlineUsers.length === 0 ? (
-                <div className={`text-center py-12 ${textMuted}`}>
-                  <p className="text-4xl mb-2">🌐</p><p className="text-sm">No one else online yet.</p>
-                  <p className="text-xs mt-1">Share the app link to invite friends!</p>
-                </div>
-              ) : onlineUsers.map((u) => (
-                <motion.div key={u.userId} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }}>
-                  <Card className={cardBg}>
-                    <CardContent className="p-3.5 flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-full bg-gradient-to-br from-pink-400 to-rose-500 flex items-center justify-center text-white font-bold text-base shadow">
-                        {u.name[0]?.toUpperCase()}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className={`font-semibold text-sm truncate ${textBase}`}>{u.userId === myId ? `${u.name} (You)` : u.name}</p>
-                        <div className="flex items-center gap-1.5 mt-0.5">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                          <span className={`text-xs ${textMuted}`}>Online</span>
-                        </div>
-                      </div>
-                    </CardContent>
-                  </Card>
-                </motion.div>
-              ))}
-
-              <div className={`rounded-xl p-3 mt-4 ${isDark ? "bg-gray-800 border border-gray-700" : "bg-pink-50 border border-pink-100"}`}>
-                <p className={`text-xs font-semibold text-pink-500 mb-1`}>Your ID</p>
-                <div className="flex items-center gap-2">
-                  <code className={`text-xs flex-1 truncate ${isDark ? "text-gray-300" : "text-gray-600"}`}>{myId}</code>
-                  <button onClick={() => { navigator.clipboard.writeText(myId).catch(() => {}); }}
-                    className="text-xs bg-pink-500 text-white rounded-full px-3 py-1 shrink-0">Copy</button>
-                </div>
-              </div>
-            </motion.div>
-          )}
-
-          {/* SETTINGS */}
-          {activeTab === "settings" && (
-            <motion.div key="settings" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="p-4 space-y-4">
-
-              {/* Background */}
-              <Card className={cardBg}>
-                <CardContent className="p-4 space-y-3">
-                  <p className={`text-xs font-semibold text-pink-500 uppercase tracking-wide`}>Chat Background</p>
-                  <div className="grid grid-cols-4 gap-2">
-                    {BG_PRESETS.map((preset) => (
-                      <button key={preset.value} onClick={() => setSettings((s) => ({ ...s, bgValue: preset.value }))}
-                        className={`rounded-xl h-12 transition-all border-2 ${settings.bgValue === preset.value ? "border-pink-500 scale-95" : "border-transparent hover:border-pink-300"}`}
-                        style={{ background: preset.value.startsWith("url") ? "#ccc" : preset.value }}
-                        title={preset.label}>
-                        {settings.bgValue === preset.value && <span className="text-xs">✓</span>}
-                      </button>
-                    ))}
-                  </div>
-                  <button onClick={() => bgImageRef.current?.click()}
-                    className={`w-full border-2 border-dashed rounded-xl py-3 text-sm font-medium transition-all flex items-center justify-center gap-2
-                    ${isDark ? "border-gray-600 text-gray-400 hover:border-pink-400" : "border-pink-200 text-pink-500 hover:border-pink-400 hover:bg-pink-50"}`}>
-                    🖼️ Upload custom background
-                  </button>
-                  <input ref={bgImageRef} type="file" accept="image/*" className="hidden"
-                    onChange={(e) => { const f = e.target.files?.[0]; if (f) handleBgImage(f); e.target.value = ""; }} />
-                </CardContent>
-              </Card>
-
-              {/* Ringtone */}
-              <Card className={cardBg}>
-                <CardContent className="p-4 space-y-3">
-                  <p className={`text-xs font-semibold text-pink-500 uppercase tracking-wide`}>Ringtone</p>
-                  <div className={`rounded-xl p-3 flex items-center gap-3 ${isDark ? "bg-gray-700" : "bg-pink-50"}`}>
-                    <span className="text-xl">🎵</span>
-                    <div className="flex-1 min-w-0">
-                      <p className={`text-sm font-medium truncate ${textBase}`}>{settings.ringtoneName || "Default tone"}</p>
-                      <p className={`text-xs ${textMuted}`}>{settings.ringtone ? "Custom uploaded" : "Built-in ring"}</p>
-                    </div>
-                    {settings.ringtone && (
-                      <button onClick={() => setSettings((s) => ({ ...s, ringtone: null, ringtoneName: "" }))}
-                        className="text-xs text-rose-400 hover:text-rose-600 shrink-0">Remove</button>
+                    {"contactId" in conv && isOnline(conv.contactId as string) && (
+                      <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-400 rounded-full border-2 border-white" />
                     )}
                   </div>
-                  <button onClick={() => ringtoneFileRef.current?.click()}
-                    className={`w-full border-2 border-dashed rounded-xl py-3 text-sm font-medium transition-all flex items-center justify-center gap-2
-                    ${isDark ? "border-gray-600 text-gray-400 hover:border-pink-400" : "border-pink-200 text-pink-500 hover:border-pink-400 hover:bg-pink-50"}`}>
-                    🎶 Upload ringtone (MP3, WAV, etc.)
-                  </button>
-                  <input ref={ringtoneFileRef} type="file" accept="audio/*" className="hidden"
-                    onChange={(e) => { const f = e.target.files?.[0]; if (f) handleRingtoneFile(f); e.target.value = ""; }} />
-                  {settings.ringtone && (
-                    <audio controls src={settings.ringtone} className="w-full h-8 rounded-full" />
-                  )}
-                </CardContent>
-              </Card>
-
-              {/* Notifications */}
-              <Card className={cardBg}>
-                <CardContent className="p-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className={`text-sm font-semibold ${textBase}`}>Notifications</p>
-                      <p className={`text-xs ${textMuted}`}>Get alerts for new messages & calls</p>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between">
+                      <p className={`font-semibold text-sm truncate ${tx}`}>{conv.name}</p>
+                      {conv.last && <p className={`text-xs shrink-0 ml-2 ${txm}`}>{new Date(conv.last.timestamp).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}</p>}
                     </div>
-                    <button onClick={() => { requestNotifPermission(); setSettings((s) => ({ ...s, notificationsOn: !s.notificationsOn })); }}
-                      className={`w-12 h-6 rounded-full transition-all relative ${settings.notificationsOn ? "bg-pink-500" : isDark ? "bg-gray-600" : "bg-gray-200"}`}>
-                      <div className={`w-5 h-5 bg-white rounded-full absolute top-0.5 transition-all shadow ${settings.notificationsOn ? "right-0.5" : "left-0.5"}`} />
-                    </button>
+                    <p className={`text-xs truncate mt-0.5 ${conv.last ? txm : "text-pink-400"}`}>
+                      {conv.last ? `${conv.last.fromId === myId ? "You: " : ""}${conv.last.text}` : conv.sub}
+                    </p>
                   </div>
-                </CardContent>
-              </Card>
+                  {conv.count > 0 && (
+                    <span className="shrink-0 w-5 h-5 bg-rose-500 text-white rounded-full text-xs font-bold flex items-center justify-center">{conv.count}</span>
+                  )}
+                </button>
+              ))}
+              {allConvs.length === 0 && (
+                <div className={`text-center py-16 ${txm}`}>
+                  <p className="text-4xl mb-2">💬</p><p className="text-sm">No chats yet.</p>
+                  <p className="text-xs mt-1">Add contacts to start chatting!</p>
+                </div>
+              )}
             </motion.div>
           )}
 
-          {/* PROFILE */}
+          {activeTab === "chats" && activeConvId && (
+            <motion.div key="chats-view" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="flex flex-col h-full">
+              {renderMessages(convMessages())}
+              <div className={`p-3 border-t shrink-0 ${isDark ? "bg-gray-900 border-gray-700" : "bg-white border-pink-100"}`}>
+                <div className="flex gap-2">
+                  <Input value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === "Enter" && sendMessage()}
+                    placeholder="Message... 💗" className={inpCls} />
+                  <button onClick={sendMessage} className="w-10 h-10 rounded-full bg-gradient-to-br from-pink-500 to-rose-500 text-white flex items-center justify-center shrink-0 shadow-md">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4">
+                      <path d="M3.478 2.405a.75.75 0 00-.926.94l2.432 7.905H13.5a.75.75 0 010 1.5H4.984l-2.432 7.905a.75.75 0 00.926.94 60.519 60.519 0 0018.445-8.986.75.75 0 000-1.218A60.517 60.517 0 003.478 2.405z"/>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          )}
+
+          {/* ── CONTACTS TAB ──────────────────────────────────────────── */}
+          {activeTab === "contacts" && (
+            <motion.div key="contacts" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="p-4 space-y-4">
+              {/* My Code */}
+              <div className={`rounded-2xl p-4 border ${card}`}>
+                <p className="text-xs font-semibold text-pink-500 uppercase tracking-wide mb-2">Your Friend Code</p>
+                <div className={`flex items-center gap-2 rounded-xl px-3 py-2 ${isDark ? "bg-gray-700" : "bg-pink-50"}`}>
+                  <code className={`flex-1 text-xs font-mono truncate ${tx}`}>{myId}</code>
+                  <button onClick={() => navigator.clipboard.writeText(myId).catch(()=>{})}
+                    className="text-xs bg-pink-500 text-white rounded-full px-3 py-1 shrink-0 font-medium">Copy</button>
+                </div>
+                <p className={`text-xs mt-2 ${txm}`}>Share this code so friends can add you.</p>
+              </div>
+
+              {/* Add Contact */}
+              <div className={`rounded-2xl p-4 border ${card}`}>
+                <p className="text-xs font-semibold text-pink-500 uppercase tracking-wide mb-2">Add Contact</p>
+                <div className="flex gap-2">
+                  <Input value={newContactCode} onChange={e => { setNewContactCode(e.target.value); setContactError(""); }}
+                    onKeyDown={e => e.key === "Enter" && addContact()}
+                    placeholder="Paste friend code..." className={inpCls + " flex-1"} />
+                  <Button onClick={addContact} className="bg-gradient-to-r from-pink-500 to-rose-500 text-white rounded-full px-4 shrink-0">Add</Button>
+                </div>
+                {contactError && <p className="text-rose-400 text-xs mt-1.5">{contactError}</p>}
+              </div>
+
+              {/* Contact list */}
+              {contacts.length === 0 ? (
+                <div className={`text-center py-8 ${txm}`}><p className="text-3xl mb-2">👤</p><p className="text-sm">No contacts yet.</p></div>
+              ) : contacts.map(c => (
+                <div key={c.userId} className={`flex items-center gap-3 px-4 py-3 rounded-2xl border ${card}`}>
+                  <div className="relative shrink-0">
+                    <div className="w-11 h-11 rounded-full bg-gradient-to-br from-pink-300 to-rose-400 text-white font-bold flex items-center justify-center text-base shadow">
+                      {(c.name || c.userId)[0]?.toUpperCase()}
+                    </div>
+                    {isOnline(c.userId) && <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-400 rounded-full border-2 border-white" />}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className={`font-semibold text-sm truncate ${tx}`}>{c.name || c.userId}</p>
+                    <p className={`text-xs ${isOnline(c.userId) ? "text-emerald-500" : txm}`}>{isOnline(c.userId) ? "● Online" : "○ Offline"}</p>
+                  </div>
+                  <div className="flex gap-2 shrink-0">
+                    <button onClick={() => callContact(c.userId, c.name || c.userId)}
+                      className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center text-sm hover:bg-emerald-200 transition-colors">📞</button>
+                    <button onClick={() => openDM(c.userId)}
+                      className="w-8 h-8 rounded-full bg-pink-100 text-pink-600 flex items-center justify-center text-sm hover:bg-pink-200 transition-colors">💬</button>
+                    <button onClick={() => setContacts(p => p.filter(x => x.userId !== c.userId))}
+                      className="w-8 h-8 rounded-full bg-gray-100 text-gray-400 flex items-center justify-center text-sm hover:bg-red-100 hover:text-red-400 transition-colors">✕</button>
+                  </div>
+                </div>
+              ))}
+            </motion.div>
+          )}
+
+          {/* ── GROUPS TAB ────────────────────────────────────────────── */}
+          {activeTab === "groups" && !managingGroupId && (
+            <motion.div key="groups" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="p-4 space-y-3">
+              <Button onClick={() => setShowCreateGroup(v => !v)}
+                className="w-full bg-gradient-to-r from-pink-500 to-rose-500 text-white rounded-full shadow-md">
+                {showCreateGroup ? "✕ Cancel" : "+ New Group"}
+              </Button>
+
+              {showCreateGroup && (
+                <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} className={`rounded-2xl p-4 border space-y-3 ${card}`}>
+                  <Input value={newGroupName} onChange={e => setNewGroupName(e.target.value)} placeholder="Group name..." className={inpCls} />
+                  <p className="text-xs font-semibold text-pink-500 uppercase tracking-wide">Add Members</p>
+                  {contacts.length === 0 && <p className={`text-xs ${txm}`}>Add contacts first to include them.</p>}
+                  {contacts.map(c => (
+                    <label key={c.userId} className={`flex items-center gap-3 cursor-pointer rounded-xl px-3 py-2 ${isDark ? "hover:bg-gray-700" : "hover:bg-pink-50"}`}>
+                      <input type="checkbox" checked={newGroupMembers.has(c.userId)}
+                        onChange={e => setNewGroupMembers(p => { const n = new Set(p); e.target.checked ? n.add(c.userId) : n.delete(c.userId); return n; })}
+                        className="accent-pink-500 w-4 h-4" />
+                      <div className="w-8 h-8 rounded-full bg-pink-200 text-pink-600 font-bold flex items-center justify-center text-sm">
+                        {(c.name || c.userId)[0]?.toUpperCase()}
+                      </div>
+                      <span className={`text-sm font-medium ${tx}`}>{c.name || c.userId}</span>
+                    </label>
+                  ))}
+                  <Button onClick={createGroup} disabled={!newGroupName.trim()}
+                    className="w-full bg-gradient-to-r from-pink-500 to-rose-500 text-white rounded-full disabled:opacity-40">Create Group 👥</Button>
+                </motion.div>
+              )}
+
+              {groups.length === 0 && !showCreateGroup && (
+                <div className={`text-center py-12 ${txm}`}><p className="text-4xl mb-2">👥</p><p className="text-sm">No groups yet.</p></div>
+              )}
+              {groups.map(g => (
+                <div key={g.id} className={`flex items-center gap-3 px-4 py-3 rounded-2xl border ${card}`}>
+                  <div className="w-11 h-11 rounded-full bg-gradient-to-br from-pink-400 to-rose-500 text-white font-bold flex items-center justify-center text-lg shadow shrink-0">
+                    {g.name[0]?.toUpperCase()}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className={`font-semibold text-sm truncate ${tx}`}>{g.name}</p>
+                    <p className={`text-xs ${txm}`}>{g.members.length} member{g.members.length !== 1 ? "s" : ""}</p>
+                  </div>
+                  <div className="flex gap-2 shrink-0">
+                    <button onClick={() => setManagingGroupId(g.id)}
+                      className="w-8 h-8 rounded-full bg-pink-100 text-pink-600 flex items-center justify-center text-sm hover:bg-pink-200">⚙️</button>
+                    <button onClick={() => openGroup(g.id)}
+                      className={`w-8 h-8 rounded-full bg-pink-500 text-white flex items-center justify-center text-sm hover:bg-pink-600 relative`}>
+                      💬
+                      {(unread[`group_${g.id}`] || 0) > 0 && (
+                        <span className="absolute -top-1 -right-1 w-4 h-4 bg-rose-500 text-white rounded-full text-[9px] font-bold flex items-center justify-center">
+                          {unread[`group_${g.id}`]}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </motion.div>
+          )}
+
+          {/* ── GROUP MANAGEMENT ──────────────────────────────────────── */}
+          {activeTab === "groups" && managingGroupId && managingGroup && (
+            <motion.div key="group-manage" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="p-4 space-y-4">
+              <button onClick={() => setManagingGroupId(null)} className={`text-sm font-medium ${isDark ? "text-pink-400" : "text-pink-500"} flex items-center gap-1`}>
+                ← Back to Groups
+              </button>
+              <div className={`rounded-2xl p-4 border ${card} space-y-3`}>
+                <p className="font-bold text-base text-pink-500">{managingGroup.name}</p>
+                <p className="text-xs font-semibold text-pink-500 uppercase tracking-wide">Members ({managingGroup.members.length})</p>
+                {managingGroup.members.map(uid => {
+                  const c = contacts.find(x => x.userId === uid);
+                  const name = uid === myId ? (myName + " (You)") : (c?.name || uid);
+                  return (
+                    <div key={uid} className="flex items-center gap-3">
+                      <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold shadow ${isOnline(uid) ? "bg-gradient-to-br from-emerald-300 to-teal-400 text-white" : "bg-pink-200 text-pink-600"}`}>
+                        {name[0]?.toUpperCase()}
+                      </div>
+                      <span className={`flex-1 text-sm ${tx}`}>{name}</span>
+                      {uid !== myId && (
+                        <button onClick={() => removeMemberFromGroup(managingGroup.id, uid)}
+                          className="text-xs text-rose-400 hover:text-rose-600 px-2 py-1 rounded-full hover:bg-rose-50 transition-colors">Remove</button>
+                      )}
+                    </div>
+                  );
+                })}
+                <div className="border-t border-pink-100 pt-3 mt-2">
+                  <p className="text-xs font-semibold text-pink-500 uppercase tracking-wide mb-2">Add from Contacts</p>
+                  {contacts.filter(c => !managingGroup.members.includes(c.userId)).length === 0 && (
+                    <p className={`text-xs ${txm}`}>All contacts are already members.</p>
+                  )}
+                  {contacts.filter(c => !managingGroup.members.includes(c.userId)).map(c => (
+                    <div key={c.userId} className="flex items-center gap-3 py-1.5">
+                      <div className="w-8 h-8 rounded-full bg-pink-200 text-pink-600 font-bold flex items-center justify-center text-sm">{(c.name||c.userId)[0]?.toUpperCase()}</div>
+                      <span className={`flex-1 text-sm ${tx}`}>{c.name || c.userId}</span>
+                      <button onClick={() => addMemberToGroup(managingGroup.id, c.userId)}
+                        className="text-xs bg-pink-500 text-white rounded-full px-3 py-1">Add</button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <Button onClick={() => { openGroup(managingGroup.id); setManagingGroupId(null); }}
+                className="w-full bg-gradient-to-r from-pink-500 to-rose-500 text-white rounded-full">Open Chat 💬</Button>
+              <Button variant="outline" onClick={() => { setGroups(p => p.filter(g => g.id !== managingGroupId)); setManagingGroupId(null); }}
+                className="w-full border-rose-200 text-rose-400 rounded-full hover:bg-rose-50">Delete Group</Button>
+            </motion.div>
+          )}
+
+          {/* ── SETTINGS TAB ──────────────────────────────────────────── */}
+          {activeTab === "settings" && (
+            <motion.div key="settings" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="p-4 space-y-4">
+              <div className={`rounded-2xl p-4 border ${card} space-y-3`}>
+                <p className="text-xs font-semibold text-pink-500 uppercase tracking-wide">Chat Background</p>
+                <div className="grid grid-cols-4 gap-2">
+                  {BG_PRESETS.map(p => (
+                    <button key={p.value} onClick={() => setSettings(s => ({ ...s, bgValue: p.value }))}
+                      className={`rounded-xl h-12 border-2 transition-all ${settings.bgValue === p.value ? "border-pink-500 scale-95" : "border-transparent hover:border-pink-300"}`}
+                      style={{ background: p.value.startsWith("url") ? "#ccc" : p.value }} title={p.label} />
+                  ))}
+                </div>
+                <button onClick={() => bgImageRef.current?.click()}
+                  className={`w-full border-2 border-dashed rounded-xl py-3 text-sm font-medium flex items-center justify-center gap-2 transition-all ${isDark ? "border-gray-600 text-gray-400 hover:border-pink-400" : "border-pink-200 text-pink-500 hover:border-pink-400 hover:bg-pink-50"}`}>
+                  🖼️ Upload custom background
+                </button>
+                <input ref={bgImageRef} type="file" accept="image/*" className="hidden"
+                  onChange={e => { const f = e.target.files?.[0]; if (!f) return; const r = new FileReader(); r.onload = ev => setSettings(s => ({ ...s, bgValue: `url("${ev.target?.result}")` })); r.readAsDataURL(f); e.target.value = ""; }} />
+              </div>
+
+              <div className={`rounded-2xl p-4 border ${card} space-y-3`}>
+                <p className="text-xs font-semibold text-pink-500 uppercase tracking-wide">Ringtone</p>
+                <div className={`flex items-center gap-3 rounded-xl px-3 py-2 ${isDark ? "bg-gray-700" : "bg-pink-50"}`}>
+                  <span className="text-xl">🎵</span>
+                  <div className="flex-1 min-w-0">
+                    <p className={`text-sm font-medium truncate ${tx}`}>{settings.ringtoneName || "Default tone"}</p>
+                  </div>
+                  {settings.ringtone && <button onClick={() => setSettings(s => ({ ...s, ringtone: null, ringtoneName: "" }))} className="text-xs text-rose-400">Remove</button>}
+                </div>
+                <button onClick={() => ringtoneFileRef.current?.click()}
+                  className={`w-full border-2 border-dashed rounded-xl py-3 text-sm font-medium flex items-center justify-center gap-2 transition-all ${isDark ? "border-gray-600 text-gray-400 hover:border-pink-400" : "border-pink-200 text-pink-500 hover:border-pink-400 hover:bg-pink-50"}`}>
+                  🎶 Upload ringtone (MP3, M4A, WAV...)
+                </button>
+                <input ref={ringtoneFileRef} type="file" accept="audio/*" className="hidden"
+                  onChange={e => { const f = e.target.files?.[0]; if (!f) return; const r = new FileReader(); r.onload = ev => setSettings(s => ({ ...s, ringtone: ev.target?.result as string, ringtoneName: f.name })); r.readAsDataURL(f); e.target.value = ""; }} />
+                {settings.ringtone && <audio controls src={settings.ringtone} className="w-full h-8 rounded-full" />}
+              </div>
+            </motion.div>
+          )}
+
+          {/* ── PROFILE TAB ───────────────────────────────────────────── */}
           {activeTab === "profile" && (
             <motion.div key="profile" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="p-4 space-y-4">
               <div className="flex flex-col items-center gap-3 pt-2">
                 <div className="relative w-24 h-24 rounded-full cursor-pointer group" onClick={() => profilePicRef.current?.click()}>
                   {profileDraft.picture
-                    ? <>
-                        <img src={profileDraft.picture} className="w-24 h-24 rounded-full object-cover border-4 border-pink-300 shadow-xl" alt="" />
-                        <div className="absolute inset-0 rounded-full bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                          <span className="text-white text-xs font-semibold">Change</span>
-                        </div>
-                      </>
-                    : <div className={`w-24 h-24 rounded-full border-4 border-pink-200 shadow-xl flex flex-col items-center justify-center gap-1 group-hover:from-pink-200 transition-all ${isDark ? "bg-gray-700" : "bg-gradient-to-br from-pink-100 to-rose-100"}`}>
-                        <span className="text-pink-400 text-3xl">📷</span>
-                        <span className="text-pink-400 text-xs">Upload</span>
-                      </div>
-                  }
+                    ? <><img src={profileDraft.picture} className="w-24 h-24 rounded-full object-cover border-4 border-pink-300 shadow-xl" alt="" />
+                        <div className="absolute inset-0 rounded-full bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center"><span className="text-white text-xs font-semibold">Change</span></div></>
+                    : <div className={`w-24 h-24 rounded-full border-4 border-pink-200 shadow-xl flex flex-col items-center justify-center gap-1 ${isDark ? "bg-gray-700" : "bg-gradient-to-br from-pink-100 to-rose-100"}`}>
+                        <span className="text-3xl">📷</span><span className="text-pink-400 text-xs">Upload</span></div>}
                 </div>
                 <input ref={profilePicRef} type="file" accept="image/*" className="hidden"
-                  onChange={(e) => { const f = e.target.files?.[0]; if (!f) return; const r = new FileReader(); r.onload = (ev) => setProfileDraft((p) => ({ ...p, picture: ev.target?.result as string })); r.readAsDataURL(f); }} />
-                <div className="flex gap-2">
-                  <Button variant="outline" size="sm" onClick={() => profilePicRef.current?.click()} className="rounded-full border-pink-200 text-pink-600 hover:bg-pink-50 text-xs px-4">📁 Choose</Button>
-                  {profileDraft.picture && <Button variant="outline" size="sm" onClick={() => setProfileDraft((p) => ({ ...p, picture: null }))} className="rounded-full border-rose-200 text-rose-400 text-xs px-3">Remove</Button>}
-                </div>
+                  onChange={e => { const f = e.target.files?.[0]; if (!f) return; const r = new FileReader(); r.onload = ev => setProfileDraft(p => ({ ...p, picture: ev.target?.result as string })); r.readAsDataURL(f); }} />
               </div>
 
-              <Card className={cardBg}>
-                <CardContent className="p-4 space-y-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-pink-500 mb-1.5 uppercase tracking-wide">Display Name</label>
-                    <Input value={profileDraft.name} onChange={(e) => setProfileDraft((p) => ({ ...p, name: e.target.value }))}
-                      placeholder="Your name..." className={`${inputBg}`} />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-pink-500 mb-1.5 uppercase tracking-wide">Bio</label>
-                    <textarea value={profileDraft.bio} onChange={(e) => setProfileDraft((p) => ({ ...p, bio: e.target.value }))}
-                      placeholder="Tell everyone about yourself... 💕" rows={3} maxLength={120}
-                      className={`w-full rounded-md border px-3 py-2 text-sm placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-pink-300 resize-none ${inputBg}`} />
-                    <p className={`text-right text-xs ${textMuted} mt-0.5`}>{profileDraft.bio.length}/120</p>
-                  </div>
-                </CardContent>
-              </Card>
+              <div className={`rounded-2xl p-4 border ${card} space-y-3`}>
+                <div>
+                  <label className="block text-xs font-semibold text-pink-500 uppercase tracking-wide mb-1.5">Display Name</label>
+                  <Input value={profileDraft.name} onChange={e => setProfileDraft(p => ({ ...p, name: e.target.value }))} placeholder="Your name..." className={inpCls} />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-pink-500 uppercase tracking-wide mb-1.5">Bio</label>
+                  <textarea value={profileDraft.bio} onChange={e => setProfileDraft(p => ({ ...p, bio: e.target.value }))}
+                    placeholder="Tell everyone about yourself... 💕" rows={3} maxLength={120}
+                    className={`w-full rounded-md border px-3 py-2 text-sm placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-pink-300 resize-none ${isDark ? "bg-gray-700 border-gray-600 text-gray-100" : "bg-pink-50 border-pink-200"}`} />
+                </div>
+              </div>
 
               <Button onClick={() => { setProfile(profileDraft); setProfileSaved(true); setTimeout(() => setProfileSaved(false), 2500); }}
                 className="w-full bg-gradient-to-r from-pink-500 to-rose-500 text-white rounded-full py-3 shadow-md font-semibold">
@@ -750,6 +889,29 @@ export default function PinkChatApp() {
                     : <motion.span key="n" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>Save Profile 💗</motion.span>}
                 </AnimatePresence>
               </Button>
+
+              {/* Status post section */}
+              <div className={`rounded-2xl p-4 border ${card} space-y-3`}>
+                <p className="text-xs font-semibold text-pink-500 uppercase tracking-wide">Post Status 📸</p>
+                {statusDraft ? (
+                  <div className="relative rounded-xl overflow-hidden bg-black">
+                    {statusDraft.type === "image"
+                      ? <img src={statusDraft.url} className="w-full max-h-48 object-cover" alt="" />
+                      : <video src={statusDraft.url} controls className="w-full max-h-48" />}
+                    <button onClick={() => setStatusDraft(null)} className="absolute top-2 right-2 bg-black/60 text-white rounded-full w-7 h-7 flex items-center justify-center text-xs">✕</button>
+                  </div>
+                ) : (
+                  <button onClick={() => statusFileRef.current?.click()}
+                    className={`w-full border-2 border-dashed rounded-xl py-5 flex flex-col items-center gap-1.5 transition-all ${isDark ? "border-gray-600 text-gray-400 hover:border-pink-500" : "border-pink-200 text-pink-400 hover:border-pink-400"}`}>
+                    <span className="text-2xl">🖼️</span><span className="text-sm font-medium">Add photo or video</span>
+                  </button>
+                )}
+                <input ref={statusFileRef} type="file" accept="image/*,video/*" className="hidden"
+                  onChange={e => { const f = e.target.files?.[0]; if (!f) return; const r = new FileReader(); r.onload = ev => setStatusDraft({ url: ev.target?.result as string, type: f.type.startsWith("video/") ? "video" : "image" }); r.readAsDataURL(f); e.target.value = ""; }} />
+                <Input value={statusCaption} onChange={e => setStatusCaption(e.target.value)} placeholder="Caption..." className={inpCls} />
+                <Button onClick={postStatus} disabled={!statusDraft}
+                  className="w-full bg-gradient-to-r from-pink-500 to-rose-500 text-white rounded-full disabled:opacity-40">Share with Everyone 🌍</Button>
+              </div>
             </motion.div>
           )}
 
