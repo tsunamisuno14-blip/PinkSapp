@@ -4,7 +4,7 @@ import { Input } from "@/components/ui/input";
 import { motion, AnimatePresence } from "framer-motion";
 
 // ── Types ────────────────────────────────────────────────────────────
-type Tab = "chats" | "contacts" | "groups" | "settings" | "profile";
+type Tab = "chats" | "contacts" | "groups" | "settings" | "profile" | "stickers";
 type CallState = "calling" | "incoming" | "in-call" | null;
 type Presence = "online" | "busy" | "offline" | "not in the mood";
 
@@ -128,6 +128,16 @@ export default function App() {
   const [isMuted, setIsMuted] = useState(false);
   const [userPresence, setUserPresence] = useState<Presence>(() => loadLS("pink-presence", "online") as Presence);
   const [viewingStatus, setViewingStatus] = useState<StatusPost | null>(null);
+  const [stickers, setStickers] = useState<string[]>([]);
+  const [stickerTool, setStickerTool] = useState<"draw" | "eraser" | "text">("draw");
+  const [stickerColor, setStickerColor] = useState("#ec4899");
+  const [stickerSize, setStickerSize] = useState(6);
+  const [stickerBg, setStickerBg] = useState("#ffffff");
+  const [stickerText, setStickerText] = useState("");
+  const stickerCanvasRef = useRef<HTMLCanvasElement>(null);
+  const isStickerDrawing = useRef(false);
+  const lastStickerPos = useRef<{ x: number; y: number } | null>(null);
+  const stickerCanvasReady = useRef(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -168,7 +178,22 @@ export default function App() {
   useEffect(() => {
     loadIDB("pink-ringtone").then(data => { if (data) setSettings(s => ({ ...s, ringtone: data })); });
     loadIDB("pink-bg").then(data => { if (data) setSettings(s => ({ ...s, bgValue: data })); });
+    loadIDB("pink-stickers").then(data => { if (data) { try { setStickers(JSON.parse(data)); } catch {} } });
   }, []);
+
+  // Init sticker canvas when tab opens
+  useEffect(() => {
+    if (activeTab !== "stickers") return;
+    if (stickerCanvasReady.current) return;
+    stickerCanvasReady.current = true;
+    const init = () => {
+      const canvas = stickerCanvasRef.current; if (!canvas) return;
+      const ctx = canvas.getContext("2d"); if (!ctx) return;
+      ctx.fillStyle = stickerBg;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    };
+    setTimeout(init, 50);
+  }, [activeTab]);
   useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [activeConvId, dmMessages, groupMessages, globalMessages]);
   useEffect(() => { if (activeTab === "profile") { setProfileDraft(profile); setProfileSaved(false); } }, [activeTab]);
 
@@ -428,6 +453,96 @@ export default function App() {
       if (grp) wsRef.current?.send(JSON.stringify({ type: "group-message", groupId: gid, groupName: grp.name, memberIds: grp.members, ...m }));
     }
     setInput("");
+  };
+
+  // ── Sticker Maker ─────────────────────────────────────────────────────
+  const getStickerPos = (e: React.MouseEvent | React.TouchEvent, canvas: HTMLCanvasElement) => {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const src = "touches" in e ? e.touches[0] : e;
+    return { x: (src.clientX - rect.left) * scaleX, y: (src.clientY - rect.top) * scaleY };
+  };
+
+  const startStickerDraw = (e: React.MouseEvent | React.TouchEvent) => {
+    e.preventDefault();
+    const canvas = stickerCanvasRef.current; if (!canvas) return;
+    const ctx = canvas.getContext("2d"); if (!ctx) return;
+    const pos = getStickerPos(e, canvas);
+    if (stickerTool === "text" && stickerText.trim()) {
+      ctx.font = `bold ${stickerSize * 5}px sans-serif`;
+      ctx.fillStyle = stickerColor;
+      ctx.fillText(stickerText.trim(), pos.x, pos.y);
+      return;
+    }
+    isStickerDrawing.current = true;
+    lastStickerPos.current = pos;
+    ctx.beginPath();
+    const r = (stickerTool === "eraser" ? stickerSize * 2.5 : stickerSize) / 2;
+    ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = stickerTool === "eraser" ? stickerBg : stickerColor;
+    ctx.fill();
+  };
+
+  const moveStickerDraw = (e: React.MouseEvent | React.TouchEvent) => {
+    e.preventDefault();
+    if (!isStickerDrawing.current) return;
+    const canvas = stickerCanvasRef.current; if (!canvas) return;
+    const ctx = canvas.getContext("2d"); if (!ctx) return;
+    const pos = getStickerPos(e, canvas);
+    const last = lastStickerPos.current; if (!last) return;
+    ctx.beginPath();
+    ctx.moveTo(last.x, last.y);
+    ctx.lineTo(pos.x, pos.y);
+    ctx.strokeStyle = stickerTool === "eraser" ? stickerBg : stickerColor;
+    ctx.lineWidth = stickerTool === "eraser" ? stickerSize * 2.5 : stickerSize;
+    ctx.lineCap = "round"; ctx.lineJoin = "round";
+    ctx.stroke();
+    lastStickerPos.current = pos;
+  };
+
+  const endStickerDraw = () => { isStickerDrawing.current = false; lastStickerPos.current = null; };
+
+  const clearStickerCanvas = () => {
+    const canvas = stickerCanvasRef.current; if (!canvas) return;
+    const ctx = canvas.getContext("2d"); if (!ctx) return;
+    ctx.fillStyle = stickerBg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  };
+
+  const saveNewSticker = () => {
+    const canvas = stickerCanvasRef.current; if (!canvas) return;
+    const dataUrl = canvas.toDataURL("image/png");
+    const newList = [...stickers, dataUrl].slice(-30);
+    setStickers(newList);
+    saveIDB("pink-stickers", JSON.stringify(newList));
+    clearStickerCanvas();
+  };
+
+  const deleteSticker = (idx: number) => {
+    const newList = stickers.filter((_, i) => i !== idx);
+    setStickers(newList);
+    saveIDB("pink-stickers", JSON.stringify(newList));
+  };
+
+  const sendSticker = (dataUrl: string) => {
+    if (!activeConvId) return;
+    const id = Date.now().toString();
+    const m: ChatMsg = { id, fromId: myId, fromName: myName, text: "", timestamp: Date.now(), mediaUrl: dataUrl, mediaType: "image" };
+    if (activeConvId === "global") {
+      wsRef.current?.send(JSON.stringify({ type: "chat", ...m }));
+      setGlobalMessages(p => [...p, m]);
+    } else if (activeConvId.startsWith("dm_")) {
+      const toId = activeConvId.slice(3);
+      setDmMessages(p => { const prev = p[toId] || []; return { ...p, [toId]: [...prev, m].slice(-200) }; });
+      wsRef.current?.send(JSON.stringify({ type: "dm", to: toId, ...m }));
+    } else if (activeConvId.startsWith("group_")) {
+      const gid = activeConvId.slice(6);
+      const grp = groups.find(g => g.id === gid);
+      setGroupMessages(p => { const prev = p[gid] || []; return { ...p, [gid]: [...prev, m].slice(-200) }; });
+      if (grp) wsRef.current?.send(JSON.stringify({ type: "group-message", groupId: gid, groupName: grp.name, memberIds: grp.members, ...m }));
+    }
+    setActiveTab("chats");
   };
 
   const deleteMessage = (msgId: string) => {
