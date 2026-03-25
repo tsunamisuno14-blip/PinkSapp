@@ -7,6 +7,7 @@ interface Client {
   ws: WebSocket;
   userId: string;
   name: string;
+  presence: string;
 }
 
 interface StoredStatus {
@@ -38,7 +39,7 @@ function broadcastAll(data: object, excludeId?: string) {
 }
 
 function onlineList() {
-  return Array.from(clients.values()).map((c) => ({ userId: c.userId, name: c.name }));
+  return Array.from(clients.values()).map((c) => ({ userId: c.userId, name: c.name, presence: c.presence }));
 }
 
 export function setupWebSocket(server: Server) {
@@ -57,7 +58,7 @@ export function setupWebSocket(server: Server) {
       if (type === "register") {
         userId = msg.userId as string;
         const name = (msg.name as string) || userId;
-        clients.set(userId, { ws, userId, name });
+        clients.set(userId, { ws, userId, name, presence: "online" });
         logger.info({ userId, name }, "registered");
         send(ws, { type: "welcome", globalChat, statusHistory, onlineUsers: onlineList() });
         broadcastAll({ type: "online-users", onlineUsers: onlineList() }, userId);
@@ -73,10 +74,22 @@ export function setupWebSocket(server: Server) {
         return;
       }
 
+      // ── SET PRESENCE ──────────────────────────────────────────────
+      if (type === "set-presence") {
+        const c = clients.get(userId);
+        if (c) { c.presence = (msg.presence as string) || "online"; }
+        broadcastAll({ type: "online-users", onlineUsers: onlineList() });
+        return;
+      }
+
       // ── GLOBAL CHAT ───────────────────────────────────────────────
       if (type === "chat") {
         const c = clients.get(userId);
-        const stored = { type: "chat", id: msg.id, fromId: userId, fromName: c?.name || userId, text: msg.text, timestamp: Date.now() };
+        const stored: Record<string, unknown> = {
+          type: "chat", id: msg.id, fromId: userId, fromName: c?.name || userId,
+          text: msg.text, timestamp: Date.now(),
+        };
+        if (msg.mediaUrl) { stored.mediaUrl = msg.mediaUrl; stored.mediaType = msg.mediaType || "image"; }
         globalChat.push(stored);
         if (globalChat.length > MAX_GLOBAL) globalChat.shift();
         broadcastAll(stored);
@@ -87,7 +100,11 @@ export function setupWebSocket(server: Server) {
       if (type === "dm") {
         const to = msg.to as string;
         const c = clients.get(userId);
-        const payload = { type: "dm", id: msg.id, from: userId, fromName: c?.name || userId, to, text: msg.text, timestamp: Date.now() };
+        const payload: Record<string, unknown> = {
+          type: "dm", id: msg.id, from: userId, fromName: c?.name || userId,
+          to, text: msg.text, timestamp: Date.now(),
+        };
+        if (msg.mediaUrl) { payload.mediaUrl = msg.mediaUrl; payload.mediaType = msg.mediaType || "image"; }
         sendTo(to, payload);
         return;
       }
@@ -96,11 +113,20 @@ export function setupWebSocket(server: Server) {
       if (type === "group-message") {
         const memberIds = (msg.memberIds as string[]) || [];
         const c = clients.get(userId);
-        const payload = {
+        const payload: Record<string, unknown> = {
           type: "group-message", id: msg.id, from: userId, fromName: c?.name || userId,
           groupId: msg.groupId, groupName: msg.groupName, text: msg.text, timestamp: Date.now(),
         };
+        if (msg.mediaUrl) { payload.mediaUrl = msg.mediaUrl; payload.mediaType = msg.mediaType || "image"; }
         memberIds.forEach((mid) => { if (mid !== userId) sendTo(mid, payload); });
+        return;
+      }
+
+      // ── DELETE MESSAGE ────────────────────────────────────────────
+      if (type === "delete-message") {
+        const to = msg.to as string | undefined;
+        const payload = { type: "delete-message", msgId: msg.msgId, convKey: msg.convKey, fromId: userId };
+        if (to) sendTo(to, payload);
         return;
       }
 
