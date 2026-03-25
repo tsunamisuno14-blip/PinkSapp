@@ -6,11 +6,12 @@ import { motion, AnimatePresence } from "framer-motion";
 // ── Types ────────────────────────────────────────────────────────────
 type Tab = "chats" | "contacts" | "groups" | "settings" | "profile";
 type CallState = "calling" | "incoming" | "in-call" | null;
+type Presence = "online" | "busy" | "offline" | "not in the mood";
 
-interface ChatMsg { id: string; fromId: string; fromName: string; text: string; timestamp: number; }
+interface ChatMsg { id: string; fromId: string; fromName: string; text: string; timestamp: number; mediaUrl?: string; mediaType?: "image"; }
 interface Contact { userId: string; name: string; addedAt: number; }
 interface Group { id: string; name: string; members: string[]; createdAt: number; }
-interface OnlineUser { userId: string; name: string; }
+interface OnlineUser { userId: string; name: string; presence?: string; }
 interface Profile { name: string; bio: string; picture: string | null; }
 interface AppSettings { bgValue: string; ringtone: string | null; ringtoneName: string; }
 interface StatusPost { id: string; fromId: string; fromName: string; mediaUrl: string; mediaType: "image"|"video"; caption: string; timestamp: number; }
@@ -125,6 +126,8 @@ export default function App() {
   const [callPeerName, setCallPeerName] = useState("");
   const [callDuration, setCallDuration] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
+  const [userPresence, setUserPresence] = useState<Presence>(() => loadLS("pink-presence", "online") as Presence);
+  const [viewingStatus, setViewingStatus] = useState<StatusPost | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -138,6 +141,7 @@ export default function App() {
   const statusFileRef = useRef<HTMLInputElement>(null);
   const ringtoneFileRef = useRef<HTMLInputElement>(null);
   const bgImageRef = useRef<HTMLInputElement>(null);
+  const chatImageRef = useRef<HTMLInputElement>(null);
 
   const myName = profile.name || myId;
 
@@ -155,6 +159,11 @@ export default function App() {
   useEffect(() => { safeSetLS("pink-groups2", groups); }, [groups]);
   useEffect(() => { safeSetLS("pink-dms", dmMessages); }, [dmMessages]);
   useEffect(() => { safeSetLS("pink-grpmsgs", groupMessages); }, [groupMessages]);
+  useEffect(() => {
+    safeSetLS("pink-presence", userPresence);
+    if (wsRef.current?.readyState === WebSocket.OPEN)
+      wsRef.current.send(JSON.stringify({ type: "set-presence", presence: userPresence }));
+  }, [userPresence]);
   // Hydrate large blobs from IDB on mount
   useEffect(() => {
     loadIDB("pink-ringtone").then(data => { if (data) setSettings(s => ({ ...s, ringtone: data })); });
@@ -178,6 +187,9 @@ export default function App() {
 
     ws.onopen = () => {
       ws.send(JSON.stringify({ type: "register", userId: myId, name: myName }));
+      // Restore saved presence after connect
+      const savedPresence = loadLS("pink-presence", "online");
+      if (savedPresence !== "online") ws.send(JSON.stringify({ type: "set-presence", presence: savedPresence }));
       setWsReady(true);
       if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
     };
@@ -203,7 +215,8 @@ export default function App() {
 
       if (t === "dm") {
         const from = msg.from as string; const fromName = msg.fromName as string;
-        const m: ChatMsg = { id: msg.id as string, fromId: from, fromName, text: msg.text as string, timestamp: msg.timestamp as number };
+        const m: ChatMsg = { id: msg.id as string, fromId: from, fromName, text: msg.text as string, timestamp: msg.timestamp as number,
+          ...(msg.mediaUrl ? { mediaUrl: msg.mediaUrl as string, mediaType: "image" as const } : {}) };
         setDmMessages(p => {
           const prev = p[from] || []; const next = [...prev, m];
           return { ...p, [from]: next.slice(-200) };
@@ -220,7 +233,8 @@ export default function App() {
 
       if (t === "group-message") {
         const gid = msg.groupId as string; const fromName = msg.fromName as string;
-        const m: ChatMsg = { id: msg.id as string, fromId: msg.from as string, fromName, text: msg.text as string, timestamp: msg.timestamp as number };
+        const m: ChatMsg = { id: msg.id as string, fromId: msg.from as string, fromName, text: msg.text as string, timestamp: msg.timestamp as number,
+          ...(msg.mediaUrl ? { mediaUrl: msg.mediaUrl as string, mediaType: "image" as const } : {}) };
         setGroupMessages(p => {
           const prev = p[gid] || []; const next = [...prev, m];
           return { ...p, [gid]: next.slice(-200) };
@@ -235,6 +249,21 @@ export default function App() {
         return;
       }
 
+      if (t === "delete-message") {
+        const convKey = msg.convKey as string;
+        const msgId = msg.msgId as string;
+        if (convKey === "global") {
+          setGlobalMessages(p => p.filter(m => m.id !== msgId));
+        } else if (convKey.startsWith("dm_")) {
+          const uid = convKey.slice(3);
+          setDmMessages(p => ({ ...p, [uid]: (p[uid] || []).filter(m => m.id !== msgId) }));
+        } else if (convKey.startsWith("group_")) {
+          const gid = convKey.slice(6);
+          setGroupMessages(p => ({ ...p, [gid]: (p[gid] || []).filter(m => m.id !== msgId) }));
+        }
+        return;
+      }
+
       if (t === "call-announce") {
         if (msg.fromId === myId) return;
         setCallPeerId(msg.fromId as string); setCallPeerName(msg.fromName as string);
@@ -244,7 +273,8 @@ export default function App() {
       }
 
       if (t === "call-accepted") {
-        // I'm the caller, B accepted — now create offer
+        // I'm the caller, B accepted — stop outgoing ringtone, now create offer
+        stopRingtone();
         const peerId = msg.fromId as string;
         setCallPeerId(peerId); setCallPeerName(msg.fromName as string);
         startCallerWebRTC(peerId);
@@ -351,6 +381,7 @@ export default function App() {
   const callContact = (contactId: string, contactName: string) => {
     setCallPeerId(contactId); setCallPeerName(contactName);
     setCallState("calling");
+    startRingtone();
     wsRef.current?.send(JSON.stringify({ type: "call-contact", to: contactId }));
   };
 
@@ -399,6 +430,50 @@ export default function App() {
     setInput("");
   };
 
+  const deleteMessage = (msgId: string) => {
+    if (!activeConvId) return;
+    const convKey = activeConvId;
+    if (convKey === "global") {
+      setGlobalMessages(p => p.filter(m => m.id !== msgId));
+    } else if (convKey.startsWith("dm_")) {
+      const uid = convKey.slice(3);
+      setDmMessages(p => ({ ...p, [uid]: (p[uid] || []).filter(m => m.id !== msgId) }));
+      wsRef.current?.send(JSON.stringify({ type: "delete-message", to: uid, msgId, convKey }));
+    } else if (convKey.startsWith("group_")) {
+      const gid = convKey.slice(6);
+      const grp = groups.find(g => g.id === gid);
+      setGroupMessages(p => ({ ...p, [gid]: (p[gid] || []).filter(m => m.id !== msgId) }));
+      grp?.members.forEach(mid => {
+        if (mid !== myId) wsRef.current?.send(JSON.stringify({ type: "delete-message", to: mid, msgId, convKey }));
+      });
+    }
+  };
+
+  const sendImage = async (file: File) => {
+    if (!activeConvId) return;
+    const reader = new FileReader();
+    reader.onload = async (ev) => {
+      const raw = ev.target?.result as string;
+      const compressed = await compressImage(raw);
+      const id = Date.now().toString();
+      const m: ChatMsg = { id, fromId: myId, fromName: myName, text: "", timestamp: Date.now(), mediaUrl: compressed, mediaType: "image" };
+      if (activeConvId === "global") {
+        wsRef.current?.send(JSON.stringify({ type: "chat", ...m }));
+        setGlobalMessages(p => [...p, m]);
+      } else if (activeConvId.startsWith("dm_")) {
+        const toId = activeConvId.slice(3);
+        setDmMessages(p => { const prev = p[toId] || []; return { ...p, [toId]: [...prev, m].slice(-200) }; });
+        wsRef.current?.send(JSON.stringify({ type: "dm", to: toId, ...m }));
+      } else if (activeConvId.startsWith("group_")) {
+        const gid = activeConvId.slice(6);
+        const grp = groups.find(g => g.id === gid);
+        setGroupMessages(p => { const prev = p[gid] || []; return { ...p, [gid]: [...prev, m].slice(-200) }; });
+        if (grp) wsRef.current?.send(JSON.stringify({ type: "group-message", groupId: gid, groupName: grp.name, memberIds: grp.members, ...m }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   // ── Contacts ─────────────────────────────────────────────────────────
   const addContact = () => {
     const code = newContactCode.trim();
@@ -419,13 +494,31 @@ export default function App() {
   const createGroup = () => {
     if (!newGroupName.trim()) return;
     const id = "grp_" + Date.now().toString(36);
-    const members = [...Array.from(newGroupMembers), myId];
+    const memberSet = Array.from(newGroupMembers);
+    const members = [...memberSet, myId];
     setGroups(p => [...p, { id, name: newGroupName.trim(), members, createdAt: Date.now() }]);
+    // Auto-add members to contacts if not already there
+    setContacts(prev => {
+      let updated = prev;
+      memberSet.forEach(uid => {
+        if (!updated.some(c => c.userId === uid)) {
+          const onlineUser = onlineUsers.find(u => u.userId === uid);
+          updated = [...updated, { userId: uid, name: onlineUser?.name || uid, addedAt: Date.now() }];
+        }
+      });
+      return updated;
+    });
     setNewGroupName(""); setNewGroupMembers(new Set()); setShowCreateGroup(false);
   };
 
   const addMemberToGroup = (groupId: string, userId: string) => {
     setGroups(p => p.map(g => g.id === groupId && !g.members.includes(userId) ? { ...g, members: [...g.members, userId] } : g));
+    // Auto-add to contacts if not already there
+    setContacts(prev => {
+      if (prev.some(c => c.userId === userId)) return prev;
+      const onlineUser = onlineUsers.find(u => u.userId === userId);
+      return [...prev, { userId, name: onlineUser?.name || userId, addedAt: Date.now() }];
+    });
   };
 
   const removeMemberFromGroup = (groupId: string, userId: string) => {
@@ -475,7 +568,7 @@ export default function App() {
     return "";
   };
 
-  const isOnline = (uid: string) => onlineUsers.some(u => u.userId === uid);
+  const isOnline = (uid: string) => onlineUsers.some(u => u.userId === uid && u.presence !== "offline");
 
   const tabs: { id: Tab; icon: string; label: string }[] = [
     { id: "chats",    icon: "💬", label: "Chats" },
@@ -495,7 +588,7 @@ export default function App() {
         const isMe = msg.fromId === myId;
         return (
           <motion.div key={msg.id} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }}
-            className={`flex items-end gap-2 ${isMe ? "justify-end" : "justify-start"}`}>
+            className={`flex items-end gap-2 group ${isMe ? "justify-end" : "justify-start"}`}>
             {!isMe && (
               <div className="w-7 h-7 rounded-full bg-pink-200 flex items-center justify-center text-xs font-bold text-pink-600 shrink-0">
                 {msg.fromName[0]?.toUpperCase()}
@@ -503,12 +596,22 @@ export default function App() {
             )}
             <div className={`max-w-[72%] ${isMe ? "items-end" : "items-start"} flex flex-col`}>
               {!isMe && <p className="text-xs text-pink-400 mb-0.5 ml-1 font-medium">{msg.fromName}</p>}
-              <div className={`px-3.5 py-2 rounded-2xl text-sm shadow-sm ${isMe
+              <div className={`rounded-2xl text-sm shadow-sm overflow-hidden ${isMe
                 ? "bg-gradient-to-br from-pink-500 to-rose-500 text-white rounded-br-sm"
                 : isDark ? "bg-gray-700 text-gray-100 rounded-bl-sm" : "bg-white border border-pink-100 text-gray-800 rounded-bl-sm"}`}>
-                {msg.text}
+                {msg.mediaUrl && (
+                  <img src={msg.mediaUrl} alt="image" className="max-w-full rounded-xl cursor-pointer" style={{ maxHeight: 240 }}
+                    onClick={() => window.open(msg.mediaUrl, "_blank")} />
+                )}
+                {msg.text && <p className="px-3.5 py-2">{msg.text}</p>}
               </div>
-              <p className={`text-xs mt-0.5 mx-1 ${txm}`}>{new Date(msg.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p>
+              <div className="flex items-center gap-1 mt-0.5 mx-1">
+                <p className={`text-xs ${txm}`}>{new Date(msg.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p>
+                {isMe && (
+                  <button onClick={() => deleteMessage(msg.id)}
+                    className="opacity-0 group-hover:opacity-100 transition-opacity text-xs text-rose-400 hover:text-rose-600 ml-1">🗑</button>
+                )}
+              </div>
             </div>
             {isMe && profile.picture ? (
               <img src={profile.picture} className="w-6 h-6 rounded-full object-cover shrink-0 border border-pink-300" alt="" />
@@ -695,9 +798,15 @@ export default function App() {
             <motion.div key="chats-view" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="flex flex-col h-full">
               {renderMessages(convMessages())}
               <div className={`p-3 border-t shrink-0 ${isDark ? "bg-gray-900 border-gray-700" : "bg-white border-pink-100"}`}>
-                <div className="flex gap-2">
+                <div className="flex gap-2 items-center">
+                  <button onClick={() => chatImageRef.current?.click()}
+                    className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 text-base transition-colors ${isDark ? "bg-gray-700 text-gray-300 hover:bg-gray-600" : "bg-pink-50 text-pink-400 hover:bg-pink-100"}`}>
+                    📷
+                  </button>
+                  <input ref={chatImageRef} type="file" accept="image/*" className="hidden"
+                    onChange={e => { const f = e.target.files?.[0]; if (f) { sendImage(f); e.target.value = ""; } }} />
                   <Input value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === "Enter" && sendMessage()}
-                    placeholder="Message... 💗" className={inpCls} />
+                    placeholder="Message... 💗" className={inpCls + " flex-1"} />
                   <button onClick={sendMessage} className="w-10 h-10 rounded-full bg-gradient-to-br from-pink-500 to-rose-500 text-white flex items-center justify-center shrink-0 shadow-md">
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4">
                       <path d="M3.478 2.405a.75.75 0 00-.926.94l2.432 7.905H13.5a.75.75 0 010 1.5H4.984l-2.432 7.905a.75.75 0 00.926.94 60.519 60.519 0 0018.445-8.986.75.75 0 000-1.218A60.517 60.517 0 003.478 2.405z"/>
@@ -711,6 +820,59 @@ export default function App() {
           {/* ── CONTACTS TAB ──────────────────────────────────────────── */}
           {activeTab === "contacts" && (
             <motion.div key="contacts" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="p-4 space-y-4">
+
+              {/* ── Status Stories ── */}
+              {(() => {
+                const contactIds = new Set(contacts.map(c => c.userId));
+                const visiblePosts = statusPosts.filter(s => s.fromId === myId || contactIds.has(s.fromId));
+                const byUser: Record<string, StatusPost[]> = {};
+                visiblePosts.forEach(s => { (byUser[s.fromId] = byUser[s.fromId] || []).push(s); });
+                const users = Object.keys(byUser);
+                if (users.length === 0) return null;
+                return (
+                  <div>
+                    <p className="text-xs font-semibold text-pink-500 uppercase tracking-wide mb-2">Status</p>
+                    <div className="flex gap-3 overflow-x-auto pb-1 -mx-1 px-1">
+                      {users.map(uid => {
+                        const latest = byUser[uid][byUser[uid].length - 1];
+                        const name = uid === myId ? "You" : (contacts.find(c => c.userId === uid)?.name || uid);
+                        return (
+                          <button key={uid} onClick={() => setViewingStatus(latest)}
+                            className="flex flex-col items-center gap-1 shrink-0 w-14">
+                            <div className="w-13 h-13 rounded-full p-0.5 bg-gradient-to-br from-pink-400 to-rose-500">
+                              <div className="w-full h-full rounded-full overflow-hidden bg-gray-200 w-12 h-12 flex items-center justify-center">
+                                {latest.mediaType === "image"
+                                  ? <img src={latest.mediaUrl} className="w-full h-full object-cover" alt="" />
+                                  : <span className="text-2xl">🎬</span>}
+                              </div>
+                            </div>
+                            <p className="text-xs truncate w-full text-center" style={{ maxWidth: 56 }}>{name}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* ── Status Viewer Modal ── */}
+              <AnimatePresence>
+                {viewingStatus && (
+                  <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                    className="fixed inset-0 z-50 bg-black flex flex-col items-center justify-center"
+                    onClick={() => setViewingStatus(null)}>
+                    <button className="absolute top-4 right-4 text-white text-2xl">✕</button>
+                    <p className="absolute top-4 left-4 text-white text-sm font-semibold">
+                      {viewingStatus.fromId === myId ? "You" : contacts.find(c => c.userId === viewingStatus.fromId)?.name || viewingStatus.fromName}
+                    </p>
+                    {viewingStatus.mediaType === "image"
+                      ? <img src={viewingStatus.mediaUrl} className="max-w-full max-h-[80vh] object-contain rounded-xl" alt="" onClick={e => e.stopPropagation()} />
+                      : <video src={viewingStatus.mediaUrl} controls className="max-w-full max-h-[80vh] rounded-xl" onClick={e => e.stopPropagation()} />}
+                    {viewingStatus.caption && <p className="text-white text-sm mt-3 px-6 text-center">{viewingStatus.caption}</p>}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
               {/* My Code */}
               <div className={`rounded-2xl p-4 border ${card}`}>
                 <p className="text-xs font-semibold text-pink-500 uppercase tracking-wide mb-2">Your Friend Code</p>
@@ -737,17 +899,22 @@ export default function App() {
               {/* Contact list */}
               {contacts.length === 0 ? (
                 <div className={`text-center py-8 ${txm}`}><p className="text-3xl mb-2">👤</p><p className="text-sm">No contacts yet.</p></div>
-              ) : contacts.map(c => (
+              ) : contacts.map(c => {
+                const ou = onlineUsers.find(u => u.userId === c.userId);
+                const pres = ou?.presence || "offline";
+                const presColor = pres === "online" ? "text-emerald-500" : pres === "busy" ? "text-yellow-500" : pres === "not in the mood" ? "text-purple-400" : txm;
+                const dotColor = pres === "online" ? "bg-emerald-400" : pres === "busy" ? "bg-yellow-400" : pres === "not in the mood" ? "bg-purple-400" : "bg-gray-300";
+                return (
                 <div key={c.userId} className={`flex items-center gap-3 px-4 py-3 rounded-2xl border ${card}`}>
                   <div className="relative shrink-0">
                     <div className="w-11 h-11 rounded-full bg-gradient-to-br from-pink-300 to-rose-400 text-white font-bold flex items-center justify-center text-base shadow">
                       {(c.name || c.userId)[0]?.toUpperCase()}
                     </div>
-                    {isOnline(c.userId) && <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-400 rounded-full border-2 border-white" />}
+                    {ou && <span className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-white ${dotColor}`} />}
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className={`font-semibold text-sm truncate ${tx}`}>{c.name || c.userId}</p>
-                    <p className={`text-xs ${isOnline(c.userId) ? "text-emerald-500" : txm}`}>{isOnline(c.userId) ? "● Online" : "○ Offline"}</p>
+                    <p className={`text-xs capitalize ${presColor}`}>{ou ? `● ${pres}` : "○ Offline"}</p>
                   </div>
                   <div className="flex gap-2 shrink-0">
                     <button onClick={() => callContact(c.userId, c.name || c.userId)}
@@ -758,7 +925,7 @@ export default function App() {
                       className="w-8 h-8 rounded-full bg-gray-100 text-gray-400 flex items-center justify-center text-sm hover:bg-red-100 hover:text-red-400 transition-colors">✕</button>
                   </div>
                 </div>
-              ))}
+              );})}
             </motion.div>
           )}
 
@@ -871,6 +1038,27 @@ export default function App() {
           {/* ── SETTINGS TAB ──────────────────────────────────────────── */}
           {activeTab === "settings" && (
             <motion.div key="settings" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="p-4 space-y-4">
+
+              {/* Presence */}
+              <div className={`rounded-2xl p-4 border ${card} space-y-3`}>
+                <p className="text-xs font-semibold text-pink-500 uppercase tracking-wide">My Status</p>
+                <div className="grid grid-cols-2 gap-2">
+                  {(["online", "busy", "offline", "not in the mood"] as Presence[]).map(p => {
+                    const emojis: Record<string,string> = { online: "🟢", busy: "🟡", offline: "⚫", "not in the mood": "🟣" };
+                    return (
+                      <button key={p} onClick={() => setUserPresence(p)}
+                        className={`flex items-center gap-2 px-3 py-2.5 rounded-xl text-sm font-medium border-2 transition-all capitalize ${
+                          userPresence === p
+                            ? `border-pink-500 ${isDark ? "bg-gray-700" : "bg-pink-50"}`
+                            : `border-transparent ${isDark ? "hover:bg-gray-700" : "hover:bg-gray-50"}`}`}>
+                        <span>{emojis[p]}</span>
+                        <span className={tx}>{p}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className={`rounded-2xl p-4 border ${card} space-y-3`}>
                 <p className="text-xs font-semibold text-pink-500 uppercase tracking-wide">Chat Background</p>
                 <div className="grid grid-cols-4 gap-2">
