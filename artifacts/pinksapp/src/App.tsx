@@ -32,6 +32,37 @@ const ICE = [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.goo
 function loadLS<T>(key: string, def: T): T {
   try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : def; } catch { return def; }
 }
+function safeSetLS(key: string, value: unknown): void {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+}
+
+// IDB for large blobs (ringtone audio, custom background image)
+function openIDB(): Promise<IDBDatabase> {
+  return new Promise((res, rej) => {
+    const req = indexedDB.open("pink-chat-store", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("blobs");
+    req.onsuccess = () => res(req.result);
+    req.onerror = () => rej(req.error);
+  });
+}
+async function saveIDB(key: string, value: string | null): Promise<void> {
+  try {
+    const db = await openIDB();
+    const tx = db.transaction("blobs", "readwrite");
+    if (value === null) tx.objectStore("blobs").delete(key);
+    else tx.objectStore("blobs").put(value, key);
+  } catch {}
+}
+async function loadIDB(key: string): Promise<string | null> {
+  try {
+    const db = await openIDB();
+    return new Promise((res) => {
+      const req = db.transaction("blobs", "readonly").objectStore("blobs").get(key);
+      req.onsuccess = () => res(req.result ?? null);
+      req.onerror = () => res(null);
+    });
+  } catch { return null; }
+}
 async function compressImage(dataUrl: string): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
@@ -55,7 +86,20 @@ export default function App() {
   const [profile, setProfile] = useState<Profile>(() => loadLS("pink-profile", { name: "", bio: "", picture: null }));
   const [profileDraft, setProfileDraft] = useState<Profile>(profile);
   const [profileSaved, setProfileSaved] = useState(false);
-  const [settings, setSettings] = useState<AppSettings>(() => loadLS("pink-settings2", { bgValue: BG_PRESETS[0].value, ringtone: null, ringtoneName: "" }));
+  const [settings, setSettings] = useState<AppSettings>(() => {
+    const s = loadLS("pink-settings2", { bgValue: BG_PRESETS[0].value, ringtone: null, ringtoneName: "" });
+    // Migrate: if old data had ringtone/custom bg in localStorage, move them to IDB
+    if (s.ringtone || (s.bgValue && s.bgValue.startsWith('url("data:'))) {
+      setTimeout(() => {
+        if (s.ringtone) saveIDB("pink-ringtone", s.ringtone);
+        if (s.bgValue && s.bgValue.startsWith('url("data:')) saveIDB("pink-bg", s.bgValue);
+        try { localStorage.removeItem("pink-settings2"); } catch {}
+      }, 0);
+    }
+    // bgValue placeholder for custom bg — actual value loaded from IDB in useEffect
+    if (s.bgValue === "__custom__" || (s.bgValue && s.bgValue.startsWith('url("data:'))) s.bgValue = BG_PRESETS[0].value;
+    return { ...s, ringtone: null };
+  });
   const [contacts, setContacts] = useState<Contact[]>(() => loadLS("pink-contacts2", []));
   const [groups, setGroups] = useState<Group[]>(() => loadLS("pink-groups2", []));
   const [dmMessages, setDmMessages] = useState<Record<string, ChatMsg[]>>(() => loadLS("pink-dms", {}));
@@ -98,13 +142,24 @@ export default function App() {
   const myName = profile.name || myId;
 
   // ── Persist ─────────────────────────────────────────────────────────
-  useEffect(() => { localStorage.setItem("pink-myId", JSON.stringify(myId)); }, [myId]);
-  useEffect(() => { localStorage.setItem("pink-profile", JSON.stringify(profile)); }, [profile]);
-  useEffect(() => { localStorage.setItem("pink-settings2", JSON.stringify(settings)); }, [settings]);
-  useEffect(() => { localStorage.setItem("pink-contacts2", JSON.stringify(contacts)); }, [contacts]);
-  useEffect(() => { localStorage.setItem("pink-groups2", JSON.stringify(groups)); }, [groups]);
-  useEffect(() => { localStorage.setItem("pink-dms", JSON.stringify(dmMessages)); }, [dmMessages]);
-  useEffect(() => { localStorage.setItem("pink-grpmsgs", JSON.stringify(groupMessages)); }, [groupMessages]);
+  useEffect(() => { safeSetLS("pink-myId", myId); }, [myId]);
+  useEffect(() => { safeSetLS("pink-profile", profile); }, [profile]);
+  useEffect(() => {
+    // Large blobs (ringtone audio, custom bg image) go to IDB; only small metadata in localStorage
+    saveIDB("pink-ringtone", settings.ringtone);
+    const isCustomBg = settings.bgValue.startsWith('url("data:');
+    if (isCustomBg) saveIDB("pink-bg", settings.bgValue); else saveIDB("pink-bg", null);
+    safeSetLS("pink-settings2", { ...settings, ringtone: null, bgValue: isCustomBg ? "__custom__" : settings.bgValue });
+  }, [settings]);
+  useEffect(() => { safeSetLS("pink-contacts2", contacts); }, [contacts]);
+  useEffect(() => { safeSetLS("pink-groups2", groups); }, [groups]);
+  useEffect(() => { safeSetLS("pink-dms", dmMessages); }, [dmMessages]);
+  useEffect(() => { safeSetLS("pink-grpmsgs", groupMessages); }, [groupMessages]);
+  // Hydrate large blobs from IDB on mount
+  useEffect(() => {
+    loadIDB("pink-ringtone").then(data => { if (data) setSettings(s => ({ ...s, ringtone: data })); });
+    loadIDB("pink-bg").then(data => { if (data) setSettings(s => ({ ...s, bgValue: data })); });
+  }, []);
   useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [activeConvId, dmMessages, groupMessages, globalMessages]);
   useEffect(() => { if (activeTab === "profile") { setProfileDraft(profile); setProfileSaved(false); } }, [activeTab]);
 
